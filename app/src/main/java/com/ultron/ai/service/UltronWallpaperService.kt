@@ -18,15 +18,15 @@ import kotlin.math.min
 
 class UltronWallpaperService : WallpaperService() {
 
+    private data class TouchRipple(
+        val x: Float,
+        val y: Float,
+        val createdAtMs: Long
+    )
+
     override fun onCreateEngine(): Engine = UltronCoreEngine()
 
     private inner class UltronCoreEngine : Engine() {
-
-        private data class TouchRipple(
-            val x: Float,
-            val y: Float,
-            val createdAtMs: Long
-        )
 
         private val handler = Handler(Looper.getMainLooper())
         private val ripples = mutableListOf<TouchRipple>()
