@@ -21,6 +21,7 @@ import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Home
@@ -31,6 +32,7 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
@@ -48,6 +50,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
@@ -64,6 +67,7 @@ import com.ultron.ai.ui.theme.UltronGold
 import com.ultron.ai.ui.theme.UltronOrange
 import com.ultron.ai.ui.theme.UltronSurface
 import com.ultron.ai.ui.theme.UltronTextMuted
+import com.ultron.ai.ui.theme.UltronTextPrimary
 import com.ultron.ai.ui.theme.UltronTheme
 
 class MainActivity : ComponentActivity() {
@@ -299,7 +303,17 @@ private fun UltronRootScaffold(
     Box(modifier = Modifier.fillMaxSize()) {
         Scaffold(
             containerColor = UltronBlack,
-            snackbarHost = { SnackbarHost(snackbarHostState) },
+            snackbarHost = {
+                SnackbarHost(snackbarHostState) { data ->
+                    Snackbar(
+                        snackbarData = data,
+                        containerColor = UltronSurface,
+                        contentColor = UltronTextPrimary,
+                        actionColor = UltronGold,
+                        shape = RoundedCornerShape(12.dp)
+                    )
+                }
+            },
             bottomBar = {
                 NavigationBar(containerColor = UltronSurface) {
                     tabs.forEachIndexed { idx, tab ->

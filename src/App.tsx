@@ -36,7 +36,7 @@ const MODULES: ModuleSpec[] = [
   },
   {
     id: 3,
-    title: 'Ultron AI Brain (Gemini 2.5 Flash)',
+    title: 'Ultron AI Brain (Gemini 3.5 Flash Lite)',
     file: 'app/src/main/java/com/ultron/ai/ai/GeminiClient.kt',
     detail: 'Function calling REST client using user-supplied keys stored securely in EncryptedSharedPreferences.',
     icon: <Cpu className="w-5 h-5 text-[#FFB300]" />,

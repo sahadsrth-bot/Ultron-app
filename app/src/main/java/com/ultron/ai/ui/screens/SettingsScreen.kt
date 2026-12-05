@@ -125,7 +125,7 @@ fun SettingsScreen(
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Icon(Icons.Default.Key, contentDescription = null, tint = UltronOrange)
                     Text(
-                        text = "GEMINI 2.5 FLASH API KEY",
+                        text = "GEMINI 3.5 FLASH LITE API KEY",
                         color = UltronGold,
                         fontFamily = FontFamily.Monospace,
                         fontWeight = FontWeight.Bold,

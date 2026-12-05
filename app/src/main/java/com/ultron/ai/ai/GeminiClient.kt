@@ -180,20 +180,31 @@ class GeminiClient(
     }
 
     private fun callGeminiApi(apiKey: String, payload: JSONObject): Result<JSONObject> = runCatching {
-        val request = Request.Builder()
-            .url(GEMINI_ENDPOINT)
-            .header("Content-Type", "application/json")
-            .header("x-goog-api-key", apiKey)
-            .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
-            .build()
+        val bodyBytes = payload.toString().toByteArray(Charsets.UTF_8)
+        val mediaType = "application/json; charset=utf-8".toMediaType()
+        var lastError = "Gemini API request failed."
 
-        httpClient.newCall(request).execute().use { res ->
-            val raw = res.body?.string() ?: ""
-            if (!res.isSuccessful) {
-                error(parseApiError(raw, res.code))
+        for (modelId in MODEL_CANDIDATES) {
+            val endpoint = "https://generativelanguage.googleapis.com/v1beta/models/$modelId:generateContent"
+            val request = Request.Builder()
+                .url(endpoint)
+                .header("Content-Type", "application/json")
+                .header("x-goog-api-key", apiKey)
+                .post(bodyBytes.toRequestBody(mediaType))
+                .build()
+
+            httpClient.newCall(request).execute().use { res ->
+                val raw = res.body?.string() ?: ""
+                if (res.isSuccessful) {
+                    return@runCatching JSONObject(raw)
+                }
+                lastError = parseApiError(raw, res.code)
+                if (res.code != 404) {
+                    error(lastError)
+                }
             }
-            JSONObject(raw)
         }
+        error(lastError)
     }
 
     private fun runGoogleSearchGroundedQuery(apiKey: String, query: String): JSONObject {
@@ -655,8 +666,11 @@ class GeminiClient(
     }
 
     companion object {
-        private const val GEMINI_ENDPOINT =
-            "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
+        private val MODEL_CANDIDATES = listOf(
+            "gemini-3.5-flash-lite",
+            "gemini-3.5-flash",
+            "gemini-2.5-flash-lite"
+        )
 
         private const val SYSTEM_PROMPT =
             "You are Ultron, a sharp, witty, proactive Android AI assistant operating inside a high-contrast tactical HUD. " +
