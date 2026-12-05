@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Ultron</string>
+    <string name="wallpaper_label">Ultron AI Core</string>
+    <string name="wallpaper_description">AMOLED pitch-black holographic AI core with fiery orange and gold HUD rings.</string>
+    <string name="notification_listener_label">Ultron Balance Telemetry</string>
+</resources>

@@ -1,0 +1,6 @@
+{
+  "name": "Ultron",
+  "description": "Native Android Kotlin Jetpack Compose AI HUD with holographic Lottie live wallpaper, system-wide floating overlay, Gemini 2.5 Flash function calling, Room memory, DigiGold tracker, FamPay notification listener, and UPI payment launcher.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

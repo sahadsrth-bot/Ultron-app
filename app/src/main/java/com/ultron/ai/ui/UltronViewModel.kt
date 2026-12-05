@@ -1,0 +1,283 @@
+package com.ultron.ai.ui
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.ultron.ai.UltronApp
+import com.ultron.ai.core.CoreActivityState
+import com.ultron.ai.core.UltronRuntimeState
+import com.ultron.ai.core.UpiPaymentRequest
+import com.ultron.ai.data.local.ChatMessageEntity
+import com.ultron.ai.data.local.MemoryFactEntity
+import com.ultron.ai.data.local.QueuedPaymentEntity
+import com.ultron.ai.data.local.UpiContactEntity
+import com.ultron.ai.data.prefs.SecureSettingsSnapshot
+import com.ultron.ai.data.remote.BatterySnapshot
+import com.ultron.ai.data.remote.DigiGoldQuote
+import com.ultron.ai.data.remote.WeatherSnapshot
+import com.ultron.ai.launcher.DockAppItem
+import com.ultron.ai.launcher.InstalledAppInfo
+import com.ultron.ai.payments.UpiPaymentLauncher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+class UltronViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val app = application as UltronApp
+    private val db = app.database
+    private val prefs = app.securePrefs
+
+    val coreState: StateFlow<CoreActivityState> = UltronRuntimeState.coreState
+    val overlayRunning: StateFlow<Boolean> = UltronRuntimeState.overlayRunning
+    val settingsSnapshot: StateFlow<SecureSettingsSnapshot> = prefs.snapshot
+
+    val chatMessages: StateFlow<List<ChatMessageEntity>> = db.chatMessageDao()
+        .observeAll()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val memoryFacts: StateFlow<List<MemoryFactEntity>> = db.memoryFactDao()
+        .observeAll()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val upiContacts: StateFlow<List<UpiContactEntity>> = db.upiContactDao()
+        .observeAll()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val queuedPayments: StateFlow<List<QueuedPaymentEntity>> = db.queuedPaymentDao()
+        .observePending()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val _partialTranscript = MutableStateFlow("")
+    val partialTranscript: StateFlow<String> = _partialTranscript.asStateFlow()
+
+    private val _digiGoldQuote = MutableStateFlow<DigiGoldQuote?>(null)
+    val digiGoldQuote: StateFlow<DigiGoldQuote?> = _digiGoldQuote.asStateFlow()
+
+    private val _digiGoldLoading = MutableStateFlow(false)
+    val digiGoldLoading: StateFlow<Boolean> = _digiGoldLoading.asStateFlow()
+
+    private val _digiGoldError = MutableStateFlow<String?>(null)
+    val digiGoldError: StateFlow<String?> = _digiGoldError.asStateFlow()
+
+    private val _weatherSnapshot = MutableStateFlow<WeatherSnapshot?>(null)
+    val weatherSnapshot: StateFlow<WeatherSnapshot?> = _weatherSnapshot.asStateFlow()
+
+    private val _batterySnapshot = MutableStateFlow(app.telemetryRepository.readBatterySnapshot())
+    val batterySnapshot: StateFlow<BatterySnapshot> = _batterySnapshot.asStateFlow()
+
+    private val _installedApps = MutableStateFlow<List<InstalledAppInfo>>(emptyList())
+    val installedApps: StateFlow<List<InstalledAppInfo>> = _installedApps.asStateFlow()
+
+    private val _dockItems = MutableStateFlow<List<DockAppItem>>(emptyList())
+    val dockItems: StateFlow<List<DockAppItem>> = _dockItems.asStateFlow()
+
+    private val _statusBanner = MutableStateFlow<String?>(null)
+    val statusBanner: StateFlow<String?> = _statusBanner.asStateFlow()
+
+    init {
+        refreshDigiGold()
+        refreshWeather()
+        refreshLauncherApps()
+    }
+
+    fun sendCommand(text: String) {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return
+        UltronRuntimeState.setCoreState(CoreActivityState.THINKING)
+        viewModelScope.launch {
+            val result = app.geminiClient.processUserTurn(trimmed)
+            if (result.isError) {
+                UltronRuntimeState.setCoreState(CoreActivityState.IDLE)
+                _statusBanner.value = result.replyText
+            } else {
+                app.speechEngine.speak(result.replyText)
+                if (!prefs.isVoiceRepliesEnabled()) {
+                    UltronRuntimeState.setCoreState(CoreActivityState.IDLE)
+                }
+            }
+            result.pendingUpiRequest?.let { upiReq ->
+                val launched = UpiPaymentLauncher.launchUpiIntent(app, upiReq, preferPopUpWindow = false)
+                if (!launched) {
+                    _statusBanner.value = "No UPI app resolved to handle payment to ${upiReq.contactName}."
+                }
+            }
+            if (result.requestScreenVisionConsent) {
+                com.ultron.ai.vision.ScreenVisionConsentActivity.launch(app, autoAnalyze = true)
+            }
+        }
+    }
+
+    fun startVoiceInput() {
+        _partialTranscript.value = "Listening..."
+        app.speechEngine.startListening(
+            onPartial = { partial ->
+                _partialTranscript.value = partial
+            },
+            onResult = { transcript ->
+                _partialTranscript.value = ""
+                sendCommand(transcript)
+            },
+            onError = { err ->
+                _partialTranscript.value = ""
+                _statusBanner.value = err
+            }
+        )
+    }
+
+    fun stopVoiceInput() {
+        _partialTranscript.value = ""
+        app.speechEngine.cancelListening()
+        app.speechEngine.stopSpeaking()
+    }
+
+    fun clearChat() {
+        viewModelScope.launch(Dispatchers.IO) {
+            db.chatMessageDao().clearAll()
+        }
+    }
+
+    fun addMemoryFact(fact: String) {
+        val clean = fact.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            db.memoryFactDao().insert(MemoryFactEntity(fact = clean))
+        }
+    }
+
+    fun deleteMemoryFact(id: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            db.memoryFactDao().deleteById(id)
+        }
+    }
+
+    fun addUpiContact(name: String, upiId: String): Boolean {
+        val cleanName = name.trim()
+        val cleanUpi = upiId.trim()
+        if (cleanName.isEmpty() || !cleanUpi.contains("@")) {
+            _statusBanner.value = "Enter a valid contact name and UPI ID (e.g. rahul@fam)."
+            return false
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            db.upiContactDao().insert(UpiContactEntity(name = cleanName, upiId = cleanUpi))
+        }
+        return true
+    }
+
+    fun deleteUpiContact(id: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            db.upiContactDao().deleteById(id)
+        }
+    }
+
+    fun launchDirectUpi(contact: UpiContactEntity, amountInr: Double) {
+        if (amountInr <= 0.0) return
+        UpiPaymentLauncher.launchUpiIntent(
+            context = app,
+            request = UpiPaymentRequest(
+                contactName = contact.name,
+                upiId = contact.upiId,
+                amountInr = amountInr
+            ),
+            preferPopUpWindow = false
+        )
+    }
+
+    fun executeQueuedPayment(item: QueuedPaymentEntity) {
+        val launched = UpiPaymentLauncher.launchUpiIntent(
+            context = app,
+            request = UpiPaymentRequest(
+                contactName = item.contactName,
+                upiId = item.upiId,
+                amountInr = item.amountInr
+            ),
+            preferPopUpWindow = false
+        )
+        if (launched) {
+            viewModelScope.launch(Dispatchers.IO) {
+                db.queuedPaymentDao().updateStatus(item.id, "COMPLETED")
+            }
+        }
+    }
+
+    fun dismissQueuedPayment(id: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            db.queuedPaymentDao().updateStatus(id, "DISMISSED")
+        }
+    }
+
+    fun saveGeminiKey(key: String) {
+        prefs.saveGeminiApiKey(key)
+        _statusBanner.value = "Gemini API key encrypted and saved."
+    }
+
+    fun saveGoldKey(key: String) {
+        prefs.saveGoldApiKey(key)
+        refreshDigiGold()
+    }
+
+    fun saveDigiGoldGrams(gramsText: String) {
+        val grams = gramsText.toDoubleOrNull() ?: 0.0
+        prefs.saveDigiGoldGrams(grams)
+        refreshDigiGold()
+    }
+
+    fun setVoiceRepliesEnabled(enabled: Boolean) {
+        prefs.setVoiceRepliesEnabled(enabled)
+        if (!enabled) {
+            app.speechEngine.stopSpeaking()
+        }
+    }
+
+    fun refreshDigiGold() {
+        viewModelScope.launch {
+            _digiGoldLoading.value = true
+            _digiGoldError.value = null
+            val res = app.digiGoldRepository.fetchLiveQuote()
+            _digiGoldLoading.value = false
+            res.onSuccess { _digiGoldQuote.value = it }
+            res.onFailure { _digiGoldError.value = it.message }
+        }
+    }
+
+    fun refreshWeather() {
+        viewModelScope.launch {
+            app.telemetryRepository.fetchCurrentWeather()
+                .onSuccess { _weatherSnapshot.value = it }
+        }
+    }
+
+    fun refreshBattery() {
+        _batterySnapshot.value = app.telemetryRepository.readBatterySnapshot()
+    }
+
+    fun refreshLauncherApps() {
+        viewModelScope.launch {
+            val apps = app.launcherRepository.loadInstalledApps()
+            _installedApps.value = apps
+            _dockItems.value = app.launcherRepository.buildDockItems(apps)
+        }
+    }
+
+    fun launchInstalledApp(appInfo: InstalledAppInfo) {
+        if (!app.launcherRepository.launchApp(appInfo)) {
+            _statusBanner.value = "Unable to launch ${appInfo.label}."
+        }
+    }
+
+    fun launchDockItem(item: DockAppItem) {
+        if (!app.launcherRepository.launchDockItem(item)) {
+            _statusBanner.value = "${item.title} is not installed on this device."
+        }
+    }
+
+    fun isDefaultHomeLauncher(): Boolean = app.launcherRepository.isDefaultHomeLauncher()
+
+    fun clearBanner() {
+        _statusBanner.value = null
+    }
+}
