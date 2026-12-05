@@ -210,6 +210,7 @@ private fun UltronRootScaffold(
     val coreState by viewModel.coreState.collectAsState()
     val overlayRunning by viewModel.overlayRunning.collectAsState()
     val settings by viewModel.settingsSnapshot.collectAsState()
+    val availableVoices by viewModel.availableVoices.collectAsState()
     val messages by viewModel.chatMessages.collectAsState()
     val facts by viewModel.memoryFacts.collectAsState()
     val contacts by viewModel.upiContacts.collectAsState()
@@ -400,6 +401,7 @@ private fun UltronRootScaffold(
 
                     3 -> SettingsScreen(
                         settings = settings,
+                        availableVoices = availableVoices,
                         digiGoldQuote = digiGoldQuote,
                         digiGoldLoading = digiGoldLoading,
                         digiGoldError = digiGoldError,
@@ -413,6 +415,17 @@ private fun UltronRootScaffold(
                         onSaveDigiGoldGrams = { viewModel.saveDigiGoldGrams(it) },
                         onRefreshDigiGold = { viewModel.refreshDigiGold() },
                         onToggleVoiceReplies = { viewModel.setVoiceRepliesEnabled(it) },
+                        onSaveElevenLabsKey = { viewModel.saveElevenLabsKey(it) },
+                        onToggleElevenLabs = { viewModel.setElevenLabsEnabled(it) },
+                        onSelectVoiceLanguageMode = { viewModel.setVoiceLanguageMode(it) },
+                        onSaveElevenLabsVoiceIds = { en, hi, gu -> viewModel.saveElevenLabsVoiceIds(en, hi, gu) },
+                        onPreviewLanguageVoice = { viewModel.previewLanguageVoice(it) },
+                        onSelectVoice = { viewModel.selectVoice(it) },
+                        onVoicePitchChange = { viewModel.setVoicePitch(it) },
+                        onVoiceSpeedChange = { viewModel.setVoiceSpeed(it) },
+                        onApplyVoicePreset = { pitch, speed -> viewModel.applyVoicePreset(pitch, speed) },
+                        onPreviewVoice = { viewModel.previewVoice() },
+                        onRefreshVoices = { viewModel.refreshVoices() },
                         onOpenWallpaperPicker = onOpenWallpaperPicker,
                         onToggleOverlayService = onToggleOverlay,
                         onArmScreenVision = {

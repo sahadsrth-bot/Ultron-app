@@ -2,6 +2,8 @@ package com.ultron.ai.voice
 
 import android.content.Context
 import android.content.Intent
+import android.media.AudioAttributes
+import android.media.MediaPlayer
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -10,21 +12,51 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.speech.tts.Voice
 import com.ultron.ai.core.CoreActivityState
 import com.ultron.ai.core.UltronRuntimeState
 import com.ultron.ai.data.prefs.SecurePrefsManager
+import java.io.File
 import java.util.Locale
 import java.util.UUID
+import kotlin.math.abs
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+data class UltronVoiceOption(
+    val name: String,
+    val label: String,
+    val localeTag: String,
+    val isNetwork: Boolean
+)
 
 class UltronSpeechEngine(
     private val context: Context,
-    private val prefs: SecurePrefsManager
+    private val prefs: SecurePrefsManager,
+    private val elevenLabsClient: ElevenLabsTtsClient = ElevenLabsTtsClient()
 ) : TextToSpeech.OnInitListener {
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val engineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var tts: TextToSpeech? = null
+    private var mediaPlayer: MediaPlayer? = null
+    private var playbackJob: Job? = null
     @Volatile private var ttsReady = false
     private var activeRecognizer: SpeechRecognizer? = null
+
+    private val _availableVoices = MutableStateFlow<List<UltronVoiceOption>>(emptyList())
+    val availableVoices: StateFlow<List<UltronVoiceOption>> = _availableVoices.asStateFlow()
+
+    private val _lastVoiceError = MutableStateFlow<String?>(null)
+    val lastVoiceError: StateFlow<String?> = _lastVoiceError.asStateFlow()
 
     init {
         mainHandler.post {
@@ -35,9 +67,6 @@ class UltronSpeechEngine(
     override fun onInit(status: Int) {
         if (status == TextToSpeech.SUCCESS) {
             tts?.apply {
-                language = Locale.US
-                setPitch(0.75f)
-                setSpeechRate(0.96f)
                 setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(utteranceId: String?) {
                         UltronRuntimeState.setCoreState(CoreActivityState.SPEAKING)
@@ -58,25 +87,227 @@ class UltronSpeechEngine(
                 })
             }
             ttsReady = true
+            refreshVoicesOnMain()
+            applyConfigOnMain()
+        }
+    }
+
+    fun refreshAvailableVoices() {
+        mainHandler.post {
+            if (ttsReady) {
+                refreshVoicesOnMain()
+            }
+        }
+    }
+
+    fun applyVoiceConfig() {
+        mainHandler.post {
+            if (ttsReady) {
+                applyConfigOnMain()
+            }
+        }
+    }
+
+    private fun refreshVoicesOnMain() {
+        val engine = tts ?: return
+        val voices = runCatching { engine.voices }.getOrNull().orEmpty()
+        val deviceLang = Locale.getDefault().language
+        val options = voices
+            .asSequence()
+            .filter { voice ->
+                val features = runCatching { voice.features }.getOrNull()
+                val notInstalled = features?.contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED) == true
+                val lang = voice.locale?.language.orEmpty()
+                !notInstalled && (lang.equals("en", ignoreCase = true) || lang.equals(deviceLang, ignoreCase = true))
+            }
+            .sortedWith(
+                compareBy<Voice> { it.isNetworkConnectionRequired }
+                    .thenByDescending { it.locale?.language.equals("en", ignoreCase = true) }
+                    .thenBy { it.locale?.toLanguageTag().orEmpty() }
+                    .thenBy { it.name }
+            )
+            .map { voice ->
+                val localeTag = voice.locale?.toLanguageTag().orEmpty().ifBlank { "en-US" }
+                UltronVoiceOption(
+                    name = voice.name,
+                    label = formatVoiceLabel(voice, localeTag),
+                    localeTag = localeTag,
+                    isNetwork = voice.isNetworkConnectionRequired
+                )
+            }
+            .distinctBy { it.name }
+            .toList()
+        _availableVoices.value = options
+    }
+
+    private fun formatVoiceLabel(voice: Voice, localeTag: String): String {
+        val ignored = setOf(
+            "en", "us", "gb", "uk", "in", "au", "ca", "x", "local", "network", "language", "default"
+        )
+        val codeToken = voice.name
+            .split('-', '_')
+            .firstOrNull { token ->
+                token.isNotBlank() && token.lowercase(Locale.US) !in ignored
+            }
+            ?.uppercase(Locale.US)
+            ?: "VOICE"
+        val mode = if (voice.isNetworkConnectionRequired) "Net" else "Local"
+        return "$localeTag • $codeToken ($mode)"
+    }
+
+    private fun applyConfigOnMain(targetLanguage: UltronVoiceLanguage = UltronVoiceLanguage.ENGLISH) {
+        val engine = tts ?: return
+        engine.setPitch(prefs.getVoicePitch())
+        engine.setSpeechRate(prefs.getVoiceSpeed())
+
+        val voices = runCatching { engine.voices }.getOrNull().orEmpty()
+        val selectedName = prefs.getSelectedVoiceName()
+        val chosenVoice = if (targetLanguage != UltronVoiceLanguage.ENGLISH) {
+            voices.firstOrNull {
+                it.locale?.language.equals(targetLanguage.code, ignoreCase = true) &&
+                    !it.isNetworkConnectionRequired
+            } ?: voices.firstOrNull {
+                it.locale?.language.equals(targetLanguage.code, ignoreCase = true)
+            }
+        } else if (selectedName.isNotBlank()) {
+            voices.firstOrNull { it.name == selectedName }
+        } else {
+            voices.firstOrNull {
+                it.name.contains("tpd", ignoreCase = true) && !it.isNetworkConnectionRequired
+            } ?: voices.firstOrNull {
+                it.name.contains("iom", ignoreCase = true) && !it.isNetworkConnectionRequired
+            }
+        }
+
+        if (chosenVoice != null) {
+            runCatching { engine.voice = chosenVoice }
+        } else {
+            engine.language = targetLanguage.androidLocale
         }
     }
 
     fun speak(text: String) {
         if (!prefs.isVoiceRepliesEnabled() || text.isBlank()) return
+        speakInternal(text = text, forceLanguage = null)
+    }
+
+    fun previewVoice(
+        sampleText: String = "Ultron voice calibration active. All systems operational.",
+        forceLanguage: UltronVoiceLanguage? = null
+    ) {
+        if (sampleText.isBlank()) return
+        speakInternal(text = sampleText, forceLanguage = forceLanguage)
+    }
+
+    fun clearVoiceError() {
+        _lastVoiceError.value = null
+    }
+
+    private fun speakInternal(text: String, forceLanguage: UltronVoiceLanguage?) {
+        stopSpeakingInternal(resetStateToIdle = false)
+
+        val targetLang = forceLanguage ?: elevenLabsClient.detectLanguage(text, prefs.getVoiceLanguageMode())
+        val elevenKey = prefs.getElevenLabsApiKey()
+
+        if (prefs.isElevenLabsEnabled() && elevenKey.isNotBlank()) {
+            val voiceId = elevenLabsClient.resolveVoiceId(targetLang, prefs)
+            UltronRuntimeState.setCoreState(CoreActivityState.THINKING)
+            playbackJob = engineScope.launch {
+                val outFile = File(context.cacheDir, "ultron_tts_current.mp3")
+                val result = elevenLabsClient.synthesizeToFile(
+                    apiKey = elevenKey,
+                    text = text,
+                    voiceId = voiceId,
+                    language = targetLang,
+                    outputFile = outFile
+                )
+                result.onSuccess { audioFile ->
+                    withContext(Dispatchers.Main) {
+                        playAudioFileOnMain(audioFile)
+                    }
+                }.onFailure { err ->
+                    _lastVoiceError.value = err.message ?: "ElevenLabs voice failed, using device TTS."
+                    speakWithAndroidTts(text, targetLang)
+                }
+            }
+        } else {
+            speakWithAndroidTts(text, targetLang)
+        }
+    }
+
+    private fun playAudioFileOnMain(audioFile: File) {
+        releaseMediaPlayerOnMain()
+        val player = MediaPlayer()
+        mediaPlayer = player
+        runCatching {
+            player.setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+            )
+            player.setDataSource(audioFile.absolutePath)
+            player.prepare()
+            val speed = prefs.getVoiceSpeed()
+            if (abs(speed - 1.0f) > 0.03f) {
+                runCatching {
+                    player.playbackParams = player.playbackParams.setSpeed(speed.coerceIn(0.70f, 1.40f))
+                }
+            }
+            player.setOnCompletionListener {
+                releaseMediaPlayerOnMain()
+                UltronRuntimeState.setCoreState(CoreActivityState.IDLE)
+            }
+            player.setOnErrorListener { _, _, _ ->
+                releaseMediaPlayerOnMain()
+                UltronRuntimeState.setCoreState(CoreActivityState.IDLE)
+                true
+            }
+            UltronRuntimeState.setCoreState(CoreActivityState.SPEAKING)
+            player.start()
+        }.onFailure { err ->
+            releaseMediaPlayerOnMain()
+            UltronRuntimeState.setCoreState(CoreActivityState.IDLE)
+            _lastVoiceError.value = err.message ?: "Audio playback failed."
+        }
+    }
+
+    private fun speakWithAndroidTts(text: String, targetLang: UltronVoiceLanguage) {
         mainHandler.post {
-            if (!ttsReady) return@post
+            if (!ttsReady) {
+                UltronRuntimeState.setCoreState(CoreActivityState.IDLE)
+                return@post
+            }
+            applyConfigOnMain(targetLang)
             val utteranceId = UUID.randomUUID().toString()
             tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
         }
     }
 
     fun stopSpeaking() {
+        stopSpeakingInternal(resetStateToIdle = true)
+    }
+
+    private fun stopSpeakingInternal(resetStateToIdle: Boolean) {
+        playbackJob?.cancel()
+        playbackJob = null
         mainHandler.post {
+            releaseMediaPlayerOnMain()
             tts?.stop()
-            if (UltronRuntimeState.coreState.value == CoreActivityState.SPEAKING) {
+            if (resetStateToIdle && UltronRuntimeState.coreState.value == CoreActivityState.SPEAKING) {
                 UltronRuntimeState.setCoreState(CoreActivityState.IDLE)
             }
         }
+    }
+
+    private fun releaseMediaPlayerOnMain() {
+        mediaPlayer?.let { mp ->
+            runCatching {
+                if (mp.isPlaying) mp.stop()
+            }
+            runCatching { mp.release() }
+        }
+        mediaPlayer = null
     }
 
     fun startListening(
@@ -138,12 +369,19 @@ class UltronSpeechEngine(
                 }
             })
 
+            val recognizerLang = when (prefs.getVoiceLanguageMode()) {
+                SecurePrefsManager.LANG_EN -> "en-US"
+                SecurePrefsManager.LANG_HI -> "hi-IN"
+                SecurePrefsManager.LANG_GU -> "gu-IN"
+                else -> Locale.getDefault().toLanguageTag()
+            }
+
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(
                     RecognizerIntent.EXTRA_LANGUAGE_MODEL,
                     RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
                 )
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault())
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, recognizerLang)
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
             }
@@ -178,8 +416,12 @@ class UltronSpeechEngine(
     }
 
     fun shutdown() {
+        playbackJob?.cancel()
+        playbackJob = null
+        engineScope.cancel()
         mainHandler.post {
             destroyRecognizerOnMain()
+            releaseMediaPlayerOnMain()
             tts?.stop()
             tts?.shutdown()
             tts = null

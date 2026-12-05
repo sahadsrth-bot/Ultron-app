@@ -8,9 +8,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -20,18 +21,24 @@ import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.filled.Wallpaper
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -50,6 +57,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.ultron.ai.data.prefs.SecurePrefsManager
 import com.ultron.ai.data.prefs.SecureSettingsSnapshot
 import com.ultron.ai.data.remote.DigiGoldQuote
 import com.ultron.ai.ui.theme.UltronBlack
@@ -60,11 +68,15 @@ import com.ultron.ai.ui.theme.UltronOutline
 import com.ultron.ai.ui.theme.UltronSurface
 import com.ultron.ai.ui.theme.UltronTextMuted
 import com.ultron.ai.ui.theme.UltronTextPrimary
+import com.ultron.ai.voice.UltronVoiceLanguage
+import com.ultron.ai.voice.UltronVoiceOption
 import java.util.Locale
+import kotlin.math.abs
 
 @Composable
 fun SettingsScreen(
     settings: SecureSettingsSnapshot,
+    availableVoices: List<UltronVoiceOption>,
     digiGoldQuote: DigiGoldQuote?,
     digiGoldLoading: Boolean,
     digiGoldError: String?,
@@ -78,6 +90,17 @@ fun SettingsScreen(
     onSaveDigiGoldGrams: (String) -> Unit,
     onRefreshDigiGold: () -> Unit,
     onToggleVoiceReplies: (Boolean) -> Unit,
+    onSaveElevenLabsKey: (String) -> Unit,
+    onToggleElevenLabs: (Boolean) -> Unit,
+    onSelectVoiceLanguageMode: (String) -> Unit,
+    onSaveElevenLabsVoiceIds: (String, String, String) -> Unit,
+    onPreviewLanguageVoice: (UltronVoiceLanguage) -> Unit,
+    onSelectVoice: (String) -> Unit,
+    onVoicePitchChange: (Float) -> Unit,
+    onVoiceSpeedChange: (Float) -> Unit,
+    onApplyVoicePreset: (Float, Float) -> Unit,
+    onPreviewVoice: () -> Unit,
+    onRefreshVoices: () -> Unit,
     onOpenWallpaperPicker: () -> Unit,
     onToggleOverlayService: () -> Unit,
     onArmScreenVision: () -> Unit,
@@ -86,6 +109,11 @@ fun SettingsScreen(
 ) {
     var geminiKeyInput by remember { mutableStateOf("") }
     var showGeminiKey by remember { mutableStateOf(false) }
+    var elevenKeyInput by remember { mutableStateOf("") }
+    var showElevenKey by remember { mutableStateOf(false) }
+    var voiceEnInput by remember(settings.elevenVoiceEn) { mutableStateOf(settings.elevenVoiceEn) }
+    var voiceHiInput by remember(settings.elevenVoiceHi) { mutableStateOf(settings.elevenVoiceHi) }
+    var voiceGuInput by remember(settings.elevenVoiceGu) { mutableStateOf(settings.elevenVoiceGu) }
     var goldKeyInput by remember { mutableStateOf("") }
     var gramsInput by remember(settings.digiGoldGrams) {
         mutableStateOf(
@@ -262,7 +290,372 @@ fun SettingsScreen(
             }
         }
 
-        // Section 3: Holographic Wallpaper, Overlay, Notification Listener & TTS
+        // Section 3: Ultron Voice Synthesis & Calibration
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(12.dp),
+            color = UltronSurface,
+            border = BorderStroke(1.dp, UltronOutline)
+        ) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(Icons.Default.RecordVoiceOver, contentDescription = null, tint = UltronOrange)
+                        Text(
+                            text = "ULTRON VOICE SYNTHESIS",
+                            color = UltronGold,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp
+                        )
+                    }
+                    IconButton(onClick = onRefreshVoices) {
+                        Icon(Icons.Default.Refresh, contentDescription = "Refresh TTS Voices", tint = UltronOrange)
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Voice Replies (TTS)", color = UltronTextPrimary, fontSize = 14.sp)
+                        Text("Speak Ultron replies aloud", color = UltronTextMuted, fontSize = 11.sp)
+                    }
+                    Switch(
+                        checked = settings.voiceRepliesEnabled,
+                        onCheckedChange = onToggleVoiceReplies,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = UltronBlack,
+                            checkedTrackColor = UltronOrange
+                        )
+                    )
+                }
+
+                // ElevenLabs Multilingual Core
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(10.dp),
+                    color = UltronBlack,
+                    border = BorderStroke(1.dp, if (settings.hasElevenLabsKey) UltronGold else UltronOutline)
+                ) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "ELEVENLABS NEURAL VOICE (v3)",
+                                    color = UltronGold,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 11.sp
+                                )
+                                Text(
+                                    text = if (settings.hasElevenLabsKey) "Status: Key encrypted (EN / HI / GU active)"
+                                    else "Status: Add key below to enable ElevenLabs",
+                                    color = if (settings.hasElevenLabsKey) UltronGold else UltronTextMuted,
+                                    fontSize = 11.sp
+                                )
+                            }
+                            Switch(
+                                checked = settings.elevenLabsEnabled,
+                                onCheckedChange = onToggleElevenLabs,
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = UltronBlack,
+                                    checkedTrackColor = UltronOrange
+                                )
+                            )
+                        }
+
+                        OutlinedTextField(
+                            value = elevenKeyInput,
+                            onValueChange = { elevenKeyInput = it },
+                            placeholder = { Text("Paste ElevenLabs API key (sk_...)", color = UltronTextMuted, fontSize = 11.sp) },
+                            singleLine = true,
+                            visualTransformation = if (showElevenKey) VisualTransformation.None else PasswordVisualTransformation(),
+                            trailingIcon = {
+                                IconButton(onClick = { showElevenKey = !showElevenKey }) {
+                                    Icon(
+                                        imageVector = if (showElevenKey) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                        contentDescription = "Toggle ElevenLabs key visibility",
+                                        tint = UltronTextMuted
+                                    )
+                                }
+                            },
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = UltronOrange,
+                                unfocusedBorderColor = UltronOutline,
+                                focusedTextColor = UltronTextPrimary,
+                                unfocusedTextColor = UltronTextPrimary
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Button(
+                            onClick = {
+                                if (elevenKeyInput.isNotBlank()) {
+                                    onSaveElevenLabsKey(elevenKeyInput)
+                                    elevenKeyInput = ""
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = UltronOrange, contentColor = UltronBlack),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("ENCRYPT & SAVE ELEVENLABS KEY", fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                        }
+
+                        Text(
+                            text = "LANGUAGE ROUTING MODE",
+                            color = UltronTextMuted,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 10.sp
+                        )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            val modes = listOf(
+                                SecurePrefsManager.LANG_AUTO to "Auto Detect",
+                                SecurePrefsManager.LANG_EN to "English",
+                                SecurePrefsManager.LANG_HI to "Hindi",
+                                SecurePrefsManager.LANG_GU to "Gujarati"
+                            )
+                            items(modes, key = { it.first }) { (modeKey, modeLabel) ->
+                                FilterChip(
+                                    selected = settings.voiceLanguageMode == modeKey,
+                                    onClick = { onSelectVoiceLanguageMode(modeKey) },
+                                    label = {
+                                        Text(
+                                            text = modeLabel,
+                                            fontFamily = FontFamily.Monospace,
+                                            fontSize = 11.sp
+                                        )
+                                    },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = UltronOrange,
+                                        selectedLabelColor = UltronBlack,
+                                        containerColor = UltronSurface,
+                                        labelColor = UltronTextPrimary
+                                    )
+                                )
+                            }
+                        }
+
+                        OutlinedTextField(
+                            value = voiceEnInput,
+                            onValueChange = { voiceEnInput = it },
+                            label = { Text("English Voice ID", color = UltronTextMuted, fontSize = 11.sp) },
+                            singleLine = true,
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = UltronOrange,
+                                unfocusedBorderColor = UltronOutline,
+                                focusedTextColor = UltronTextPrimary,
+                                unfocusedTextColor = UltronTextPrimary
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = voiceHiInput,
+                            onValueChange = { voiceHiInput = it },
+                            label = { Text("Hindi Voice ID", color = UltronTextMuted, fontSize = 11.sp) },
+                            singleLine = true,
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = UltronOrange,
+                                unfocusedBorderColor = UltronOutline,
+                                focusedTextColor = UltronTextPrimary,
+                                unfocusedTextColor = UltronTextPrimary
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = voiceGuInput,
+                            onValueChange = { voiceGuInput = it },
+                            label = { Text("Gujarati Voice ID", color = UltronTextMuted, fontSize = 11.sp) },
+                            singleLine = true,
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = UltronOrange,
+                                unfocusedBorderColor = UltronOutline,
+                                focusedTextColor = UltronTextPrimary,
+                                unfocusedTextColor = UltronTextPrimary
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedButton(
+                            onClick = { onSaveElevenLabsVoiceIds(voiceEnInput, voiceHiInput, voiceGuInput) },
+                            border = BorderStroke(1.dp, UltronGold),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("SAVE VOICE IDS", color = UltronGold, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                        }
+
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            OutlinedButton(
+                                onClick = { onPreviewLanguageVoice(UltronVoiceLanguage.ENGLISH) },
+                                border = BorderStroke(1.dp, UltronOrange),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("TEST EN", color = UltronGold, fontFamily = FontFamily.Monospace, fontSize = 10.sp)
+                            }
+                            OutlinedButton(
+                                onClick = { onPreviewLanguageVoice(UltronVoiceLanguage.HINDI) },
+                                border = BorderStroke(1.dp, UltronOrange),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("TEST HI", color = UltronGold, fontFamily = FontFamily.Monospace, fontSize = 10.sp)
+                            }
+                            OutlinedButton(
+                                onClick = { onPreviewLanguageVoice(UltronVoiceLanguage.GUJARATI) },
+                                border = BorderStroke(1.dp, UltronOrange),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("TEST GU", color = UltronGold, fontFamily = FontFamily.Monospace, fontSize = 10.sp)
+                            }
+                        }
+                    }
+                }
+
+                Text(
+                    text = "VOICE TONE PRESETS",
+                    color = UltronTextMuted,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 11.sp
+                )
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    VoicePresetButton(
+                        title = "ULTRON TITAN",
+                        selected = abs(settings.voicePitch - 0.72f) < 0.03f && abs(settings.voiceSpeed - 0.92f) < 0.03f,
+                        onClick = { onApplyVoicePreset(0.72f, 0.92f) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    VoicePresetButton(
+                        title = "TACTICAL AI",
+                        selected = abs(settings.voicePitch - 0.95f) < 0.03f && abs(settings.voiceSpeed - 1.02f) < 0.03f,
+                        onClick = { onApplyVoicePreset(0.95f, 1.02f) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    VoicePresetButton(
+                        title = "NEURAL BASS",
+                        selected = abs(settings.voicePitch - 0.62f) < 0.03f && abs(settings.voiceSpeed - 0.88f) < 0.03f,
+                        onClick = { onApplyVoicePreset(0.62f, 0.88f) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    VoicePresetButton(
+                        title = "CYBER FAST",
+                        selected = abs(settings.voicePitch - 1.00f) < 0.03f && abs(settings.voiceSpeed - 1.18f) < 0.03f,
+                        onClick = { onApplyVoicePreset(1.00f, 1.18f) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                Text(
+                    text = "VOICE ENGINE (${availableVoices.size} INSTALLED)",
+                    color = UltronTextMuted,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 11.sp
+                )
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    item {
+                        val isAuto = settings.selectedVoiceName.isBlank()
+                        FilterChip(
+                            selected = isAuto,
+                            onClick = { onSelectVoice("") },
+                            label = {
+                                Text(
+                                    text = "Auto (Ultron)",
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 11.sp
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = UltronOrange,
+                                selectedLabelColor = UltronBlack,
+                                containerColor = UltronBlack,
+                                labelColor = UltronTextPrimary
+                            )
+                        )
+                    }
+                    items(availableVoices, key = { it.name }) { voice ->
+                        val isSelected = settings.selectedVoiceName == voice.name
+                        FilterChip(
+                            selected = isSelected,
+                            onClick = { onSelectVoice(voice.name) },
+                            label = {
+                                Text(
+                                    text = voice.label,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 11.sp
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = UltronOrange,
+                                selectedLabelColor = UltronBlack,
+                                containerColor = UltronBlack,
+                                labelColor = UltronTextPrimary
+                            )
+                        )
+                    }
+                }
+
+                Column {
+                    Text(
+                        text = "Voice Pitch: ${String.format(Locale.US, "%.2fx", settings.voicePitch)}",
+                        color = UltronTextPrimary,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 12.sp
+                    )
+                    Slider(
+                        value = settings.voicePitch,
+                        onValueChange = onVoicePitchChange,
+                        valueRange = 0.55f..1.40f,
+                        colors = SliderDefaults.colors(
+                            thumbColor = UltronGold,
+                            activeTrackColor = UltronOrange,
+                            inactiveTrackColor = UltronOutline
+                        )
+                    )
+                }
+
+                Column {
+                    Text(
+                        text = "Speech Speed: ${String.format(Locale.US, "%.2fx", settings.voiceSpeed)}",
+                        color = UltronTextPrimary,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 12.sp
+                    )
+                    Slider(
+                        value = settings.voiceSpeed,
+                        onValueChange = onVoiceSpeedChange,
+                        valueRange = 0.65f..1.40f,
+                        colors = SliderDefaults.colors(
+                            thumbColor = UltronGold,
+                            activeTrackColor = UltronOrange,
+                            inactiveTrackColor = UltronOutline
+                        )
+                    )
+                }
+
+                Button(
+                    onClick = onPreviewVoice,
+                    colors = ButtonDefaults.buttonColors(containerColor = UltronGold, contentColor = UltronBlack),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Default.VolumeUp, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("TEST ULTRON VOICE", fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+
+        // Section 4: Holographic Wallpaper, Overlay, Notification Listener & Launcher
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(12.dp),
@@ -277,25 +670,6 @@ fun SettingsScreen(
                     fontWeight = FontWeight.Bold,
                     fontSize = 12.sp
                 )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Deep Authoritative Voice (TTS)", color = UltronTextPrimary, fontSize = 14.sp)
-                        Text("Speak Ultron replies aloud", color = UltronTextMuted, fontSize = 11.sp)
-                    }
-                    Switch(
-                        checked = settings.voiceRepliesEnabled,
-                        onCheckedChange = onToggleVoiceReplies,
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = UltronBlack,
-                            checkedTrackColor = UltronOrange
-                        )
-                    )
-                }
 
                 Button(
                     onClick = onOpenWallpaperPicker,
@@ -374,5 +748,30 @@ fun SettingsScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun VoicePresetButton(
+    title: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    OutlinedButton(
+        onClick = onClick,
+        border = BorderStroke(1.dp, if (selected) UltronOrange else UltronOutline),
+        colors = ButtonDefaults.outlinedButtonColors(
+            containerColor = if (selected) UltronOrange.copy(alpha = 0.16f) else UltronBlack,
+            contentColor = if (selected) UltronGold else UltronTextPrimary
+        ),
+        modifier = modifier
+    ) {
+        Text(
+            text = title,
+            fontFamily = FontFamily.Monospace,
+            fontWeight = FontWeight.Bold,
+            fontSize = 11.sp
+        )
     }
 }

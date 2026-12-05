@@ -18,6 +18,8 @@ import com.ultron.ai.data.remote.WeatherSnapshot
 import com.ultron.ai.launcher.DockAppItem
 import com.ultron.ai.launcher.InstalledAppInfo
 import com.ultron.ai.payments.UpiPaymentLauncher
+import com.ultron.ai.voice.UltronVoiceLanguage
+import com.ultron.ai.voice.UltronVoiceOption
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -35,6 +37,7 @@ class UltronViewModel(application: Application) : AndroidViewModel(application) 
     val coreState: StateFlow<CoreActivityState> = UltronRuntimeState.coreState
     val overlayRunning: StateFlow<Boolean> = UltronRuntimeState.overlayRunning
     val settingsSnapshot: StateFlow<SecureSettingsSnapshot> = prefs.snapshot
+    val availableVoices: StateFlow<List<UltronVoiceOption>> = app.speechEngine.availableVoices
 
     val chatMessages: StateFlow<List<ChatMessageEntity>> = db.chatMessageDao()
         .observeAll()
@@ -83,6 +86,14 @@ class UltronViewModel(application: Application) : AndroidViewModel(application) 
         refreshDigiGold()
         refreshWeather()
         refreshLauncherApps()
+        viewModelScope.launch {
+            app.speechEngine.lastVoiceError.collect { err ->
+                if (!err.isNullOrBlank()) {
+                    _statusBanner.value = err
+                    app.speechEngine.clearVoiceError()
+                }
+            }
+        }
     }
 
     fun sendCommand(text: String) {
@@ -231,6 +242,62 @@ class UltronViewModel(application: Application) : AndroidViewModel(application) 
         if (!enabled) {
             app.speechEngine.stopSpeaking()
         }
+    }
+
+    fun selectVoice(voiceName: String) {
+        prefs.saveSelectedVoiceName(voiceName)
+        app.speechEngine.applyVoiceConfig()
+    }
+
+    fun setVoicePitch(pitch: Float) {
+        prefs.saveVoicePitch(pitch)
+        app.speechEngine.applyVoiceConfig()
+    }
+
+    fun setVoiceSpeed(speed: Float) {
+        prefs.saveVoiceSpeed(speed)
+        app.speechEngine.applyVoiceConfig()
+    }
+
+    fun applyVoicePreset(pitch: Float, speed: Float) {
+        prefs.saveVoicePitch(pitch)
+        prefs.saveVoiceSpeed(speed)
+        app.speechEngine.previewVoice()
+    }
+
+    fun previewVoice() {
+        app.speechEngine.previewVoice()
+    }
+
+    fun refreshVoices() {
+        app.speechEngine.refreshAvailableVoices()
+    }
+
+    fun saveElevenLabsKey(key: String) {
+        prefs.saveElevenLabsApiKey(key)
+        _statusBanner.value = "ElevenLabs API key encrypted and saved."
+    }
+
+    fun setElevenLabsEnabled(enabled: Boolean) {
+        prefs.setElevenLabsEnabled(enabled)
+    }
+
+    fun setVoiceLanguageMode(mode: String) {
+        prefs.saveVoiceLanguageMode(mode)
+    }
+
+    fun saveElevenLabsVoiceIds(en: String, hi: String, gu: String) {
+        prefs.saveElevenVoiceIds(en, hi, gu)
+        _statusBanner.value = "ElevenLabs EN / HI / GU Voice IDs saved."
+    }
+
+    fun previewLanguageVoice(language: UltronVoiceLanguage) {
+        val sample = when (language) {
+            UltronVoiceLanguage.ENGLISH -> "Ultron neural voice online. All tactical systems ready."
+            UltronVoiceLanguage.HINDI -> "अल्ट्रॉन वॉइस सिस्टम सक्रिय है। सभी मुख्य मॉड्यूल तैयार हैं।"
+            UltronVoiceLanguage.GUJARATI -> "અલ્ટ્રોન વોઇસ સિસ્ટમ સક્રિય છે. બધા મુખ્ય મોડ્યુલ તૈયાર છે."
+        }
+        app.speechEngine.previewVoice(sampleText = sample, forceLanguage = language)
     }
 
     fun refreshDigiGold() {
