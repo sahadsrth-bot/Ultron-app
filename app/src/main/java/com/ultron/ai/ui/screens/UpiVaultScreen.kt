@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -23,6 +24,8 @@ import androidx.compose.material.icons.filled.Send
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
@@ -38,12 +41,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ultron.ai.data.local.UpiContactEntity
+import com.ultron.ai.payments.UpiPaymentLauncher
 import com.ultron.ai.ui.theme.UltronBlack
 import com.ultron.ai.ui.theme.UltronCrimson
 import com.ultron.ai.ui.theme.UltronGold
@@ -56,14 +61,20 @@ import com.ultron.ai.ui.theme.UltronTextPrimary
 @Composable
 fun UpiVaultScreen(
     contacts: List<UpiContactEntity>,
+    preferredUpiApp: String,
+    onSelectPreferredUpiApp: (String) -> Unit,
     onAddContact: (String, String) -> Boolean,
     onDeleteContact: (Long) -> Unit,
-    onPayContact: (UpiContactEntity, Double) -> Unit
+    onPayContact: (UpiContactEntity, Double, String) -> Unit
 ) {
+    val context = LocalContext.current
+    val upiApps = remember(context) { UpiPaymentLauncher.getSelectableUpiApps(context) }
+
     var name by remember { mutableStateOf("") }
     var upiId by remember { mutableStateOf("") }
     var payTarget by remember { mutableStateOf<UpiContactEntity?>(null) }
     var payAmount by remember { mutableStateOf("") }
+    var payAppOverride by remember(preferredUpiApp) { mutableStateOf(preferredUpiApp) }
 
     Column(
         modifier = Modifier
@@ -74,7 +85,7 @@ fun UpiVaultScreen(
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Icon(Icons.Default.AccountBalanceWallet, contentDescription = null, tint = UltronGold)
             Text(
-                text = "UPI DIRECTORY // FAMPAY",
+                text = "UPI DIRECTORY // ALL UPI APPS",
                 color = UltronGold,
                 fontFamily = FontFamily.Monospace,
                 fontWeight = FontWeight.Bold,
@@ -83,11 +94,44 @@ fun UpiVaultScreen(
             )
         }
         Text(
-            text = "Save trusted names & UPI handles. Say \"Pay 250 to Rahul\" anytime to launch FamPay.",
+            text = "Save any UPI handle (@okaxis, @ybl, @paytm, @fam). Say \"Pay 250 to Rahul via GPay/PhonePe/Paytm\" or pick a default app.",
             color = UltronTextMuted,
             fontSize = 12.sp,
-            modifier = Modifier.padding(top = 4.dp, bottom = 12.dp)
+            modifier = Modifier.padding(top = 4.dp, bottom = 8.dp)
         )
+
+        // Preferred UPI Handler Strip (GPay, PhonePe, Paytm, BHIM, FamPay, CRED, Any/Ask)
+        LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.padding(bottom = 10.dp)
+        ) {
+            items(upiApps, key = { it.id }) { appOpt ->
+                val targetValue = appOpt.packageName.orEmpty()
+                val isSelected = if (targetValue.isEmpty()) {
+                    preferredUpiApp.isBlank()
+                } else {
+                    preferredUpiApp.equals(targetValue, ignoreCase = true) ||
+                        preferredUpiApp.equals(appOpt.label, ignoreCase = true)
+                }
+                FilterChip(
+                    selected = isSelected,
+                    onClick = { onSelectPreferredUpiApp(targetValue) },
+                    label = {
+                        Text(
+                            text = appOpt.label,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp
+                        )
+                    },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = UltronOrange,
+                        selectedLabelColor = UltronBlack,
+                        containerColor = UltronSurface,
+                        labelColor = UltronTextPrimary
+                    )
+                )
+            }
+        }
 
         Surface(
             modifier = Modifier.fillMaxWidth(),
@@ -113,7 +157,7 @@ fun UpiVaultScreen(
                 OutlinedTextField(
                     value = upiId,
                     onValueChange = { upiId = it },
-                    label = { Text("UPI ID (e.g. rahul@fam)", color = UltronTextMuted, fontSize = 12.sp) },
+                    label = { Text("UPI ID (e.g. rahul@okicici, @ybl, @fam)", color = UltronTextMuted, fontSize = 12.sp) },
                     singleLine = true,
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = UltronOrange,
@@ -176,6 +220,7 @@ fun UpiVaultScreen(
                             onClick = {
                                 payTarget = contact
                                 payAmount = ""
+                                payAppOverride = preferredUpiApp
                             },
                             border = BorderStroke(1.dp, UltronOrange)
                         ) {
@@ -213,6 +258,34 @@ fun UpiVaultScreen(
                             unfocusedTextColor = UltronTextPrimary
                         )
                     )
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(upiApps, key = { "dlg_${it.id}" }) { appOpt ->
+                            val targetValue = appOpt.packageName.orEmpty()
+                            val isSelected = if (targetValue.isEmpty()) {
+                                payAppOverride.isBlank()
+                            } else {
+                                payAppOverride.equals(targetValue, ignoreCase = true) ||
+                                    payAppOverride.equals(appOpt.label, ignoreCase = true)
+                            }
+                            FilterChip(
+                                selected = isSelected,
+                                onClick = { payAppOverride = targetValue },
+                                label = {
+                                    Text(
+                                        text = appOpt.label,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 10.sp
+                                    )
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = UltronGold,
+                                    selectedLabelColor = UltronBlack,
+                                    containerColor = UltronBlack,
+                                    labelColor = UltronTextPrimary
+                                )
+                            )
+                        }
+                    }
                 }
             },
             confirmButton = {
@@ -220,13 +293,13 @@ fun UpiVaultScreen(
                     onClick = {
                         val amt = payAmount.toDoubleOrNull() ?: 0.0
                         if (amt > 0.0) {
-                            onPayContact(contact, amt)
+                            onPayContact(contact, amt, payAppOverride)
                             payTarget = null
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = UltronOrange, contentColor = UltronBlack)
                 ) {
-                    Text("LAUNCH FAMPAY", fontWeight = FontWeight.Bold)
+                    Text("PAY VIA UPI", fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {

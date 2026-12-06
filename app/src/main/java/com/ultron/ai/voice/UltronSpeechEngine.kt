@@ -41,7 +41,7 @@ data class UltronVoiceOption(
 class UltronSpeechEngine(
     private val context: Context,
     private val prefs: SecurePrefsManager,
-    private val elevenLabsClient: ElevenLabsTtsClient = ElevenLabsTtsClient()
+    private val geminiTtsClient: GeminiTtsClient = GeminiTtsClient()
 ) : TextToSpeech.OnInitListener {
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -193,32 +193,37 @@ class UltronSpeechEngine(
 
     fun previewVoice(
         sampleText: String = "Ultron voice calibration active. All systems operational.",
-        forceLanguage: UltronVoiceLanguage? = null
+        forceLanguage: UltronVoiceLanguage? = null,
+        overrideVoiceName: String? = null
     ) {
         if (sampleText.isBlank()) return
-        speakInternal(text = sampleText, forceLanguage = forceLanguage)
+        speakInternal(text = sampleText, forceLanguage = forceLanguage, overrideVoiceName = overrideVoiceName)
     }
 
     fun clearVoiceError() {
         _lastVoiceError.value = null
     }
 
-    private fun speakInternal(text: String, forceLanguage: UltronVoiceLanguage?) {
+    private fun speakInternal(
+        text: String,
+        forceLanguage: UltronVoiceLanguage?,
+        overrideVoiceName: String? = null
+    ) {
         stopSpeakingInternal(resetStateToIdle = false)
 
-        val targetLang = forceLanguage ?: elevenLabsClient.detectLanguage(text, prefs.getVoiceLanguageMode())
-        val elevenKey = prefs.getElevenLabsApiKey()
+        val targetLang = forceLanguage ?: geminiTtsClient.detectLanguage(text, prefs.getVoiceLanguageMode())
+        val geminiKey = prefs.getGeminiApiKey()
 
-        if (prefs.isElevenLabsEnabled() && elevenKey.isNotBlank()) {
-            val voiceId = elevenLabsClient.resolveVoiceId(targetLang, prefs)
+        if (prefs.isGeminiTtsEnabled() && geminiKey.isNotBlank()) {
+            val voiceName = overrideVoiceName?.takeIf { it.isNotBlank() }
+                ?: geminiTtsClient.resolveVoiceName(targetLang, prefs)
             UltronRuntimeState.setCoreState(CoreActivityState.THINKING)
             playbackJob = engineScope.launch {
-                val outFile = File(context.cacheDir, "ultron_tts_current.mp3")
-                val result = elevenLabsClient.synthesizeToFile(
-                    apiKey = elevenKey,
+                val outFile = File(context.cacheDir, "ultron_tts_current.wav")
+                val result = geminiTtsClient.synthesizeToFile(
+                    apiKey = geminiKey,
                     text = text,
-                    voiceId = voiceId,
-                    language = targetLang,
+                    voiceName = voiceName,
                     outputFile = outFile
                 )
                 result.onSuccess { audioFile ->
@@ -226,7 +231,7 @@ class UltronSpeechEngine(
                         playAudioFileOnMain(audioFile)
                     }
                 }.onFailure { err ->
-                    _lastVoiceError.value = err.message ?: "ElevenLabs voice failed, using device TTS."
+                    _lastVoiceError.value = err.message ?: "Gemini voice failed, using device TTS."
                     speakWithAndroidTts(text, targetLang)
                 }
             }

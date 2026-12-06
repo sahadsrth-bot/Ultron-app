@@ -122,6 +122,7 @@ fun CoreScreen(
     messages: List<ChatMessageEntity>,
     queuedPayments: List<QueuedPaymentEntity>,
     partialTranscript: String,
+    agentStepStatus: String?,
     onSendCommand: (String) -> Unit,
     onStartVoice: () -> Unit,
     onStopVoice: () -> Unit,
@@ -261,7 +262,7 @@ fun CoreScreen(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             HudStatusPill(
-                label = "FAMPAY",
+                label = "UPI BAL",
                 value = settings.famPayBalanceInr?.let {
                     "₹${String.format(Locale.US, "%,.0f", it)}"
                 } ?: "NO ALERT",
@@ -365,6 +366,7 @@ fun CoreScreen(
 
                 Text(
                     text = when {
+                        !agentStepStatus.isNullOrBlank() -> agentStepStatus
                         partialTranscript.isNotBlank() -> "VOICE // $partialTranscript"
                         coreState == CoreActivityState.LISTENING -> "LISTENING // 2.2x CORE"
                         coreState == CoreActivityState.THINKING -> "PROCESSING // 2.2x CORE"
@@ -442,7 +444,7 @@ fun CoreScreen(
                         border = BorderStroke(1.dp, UltronOutline)
                     ) {
                         Text(
-                            text = "Tap the core or type below: \"Check my FamPay balance\", \"What's my DigiGold worth?\", or \"Pay 100 to Rahul\".",
+                            text = "Tap the core or type below: \"Check my UPI balance\", \"What's my DigiGold worth?\", or \"Pay 100 to Rahul via PhonePe\".",
                             color = UltronTextMuted,
                             fontSize = 12.sp,
                             lineHeight = 18.sp,
@@ -669,7 +671,7 @@ private fun DockSlotButton(
     val fallbackIcon = when (item.slot) {
         DockSlotType.PHONE -> Icons.Default.Call
         DockSlotType.MESSAGES -> Icons.Default.Sms
-        DockSlotType.FAMPAY -> Icons.Default.AccountBalanceWallet
+        DockSlotType.UPI -> Icons.Default.AccountBalanceWallet
         DockSlotType.CODM -> Icons.Default.SportsEsports
         DockSlotType.CAMERA -> Icons.Default.CameraAlt
     }

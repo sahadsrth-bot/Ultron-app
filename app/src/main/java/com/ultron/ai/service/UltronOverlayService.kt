@@ -23,28 +23,45 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DragIndicator
 import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -62,6 +79,8 @@ import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.app.NotificationCompat
@@ -82,6 +101,7 @@ import com.airbnb.lottie.compose.rememberLottieComposition
 import com.ultron.ai.MainActivity
 import com.ultron.ai.R
 import com.ultron.ai.UltronApp
+import com.ultron.ai.comms.CommunicationsHelper
 import com.ultron.ai.core.CoreActivityState
 import com.ultron.ai.core.UltronRuntimeState
 import com.ultron.ai.core.UpiPaymentRequest
@@ -90,6 +110,8 @@ import com.ultron.ai.payments.UpiPaymentLauncher
 import com.ultron.ai.ui.theme.UltronBlack
 import com.ultron.ai.ui.theme.UltronGold
 import com.ultron.ai.ui.theme.UltronOrange
+import com.ultron.ai.ui.theme.UltronOutline
+import com.ultron.ai.ui.theme.UltronSurface
 import com.ultron.ai.ui.theme.UltronTextMuted
 import com.ultron.ai.ui.theme.UltronTextPrimary
 import com.ultron.ai.ui.theme.UltronTheme
@@ -113,13 +135,25 @@ class UltronOverlayService : LifecycleService(), SavedStateRegistryOwner, ViewMo
 
     private var orbView: ComposeView? = null
     private var hudView: ComposeView? = null
+    private var miniChatView: ComposeView? = null
     private lateinit var orbParams: WindowManager.LayoutParams
     private lateinit var hudParams: WindowManager.LayoutParams
+    private lateinit var miniChatParams: WindowManager.LayoutParams
 
     private var hudVisible by mutableStateOf(false)
     private var liveTranscript by mutableStateOf("")
     private var hudReply by mutableStateOf("")
+    private var hudCommandText by mutableStateOf("")
+    private var hudBusy by mutableStateOf(false)
     private var pendingUpi by mutableStateOf<UpiPaymentRequest?>(null)
+    private var needsAccessibility by mutableStateOf(false)
+
+    private var miniChatVisible by mutableStateOf(false)
+    private var miniChatApp by mutableStateOf("Auto")
+    private var miniChatContact by mutableStateOf("")
+    private var miniChatMessage by mutableStateOf("")
+    private var miniChatStatus by mutableStateOf("")
+    private var miniChatSending by mutableStateOf(false)
 
     override fun onCreate() {
         super.onCreate()
@@ -130,7 +164,23 @@ class UltronOverlayService : LifecycleService(), SavedStateRegistryOwner, ViewMo
         startForegroundWithChannel(includeMediaProjection = false)
         attachOrbOverlay()
         attachHudOverlay()
+        attachMiniChatOverlay()
         UltronRuntimeState.setOverlayRunning(true)
+
+        lifecycleScope.launch {
+            UltronRuntimeState.agentStepStatus.collect {
+                syncHudWindowVisibilityAndFlags()
+            }
+        }
+
+        lifecycleScope.launch {
+            UltronRuntimeState.miniChatTrigger.collect { req ->
+                if (req != null) {
+                    openMiniChat(req.appName, req.contactName, req.messageText)
+                    UltronRuntimeState.consumeMiniChatTrigger()
+                }
+            }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -230,8 +280,15 @@ class UltronOverlayService : LifecycleService(), SavedStateRegistryOwner, ViewMo
             setContent {
                 UltronTheme {
                     FloatingOrbBadge(
+                        hudOpen = hudVisible,
                         onTapOrb = { triggerVoiceSession() },
+                        onTapCmd = {
+                            if (hudVisible) hideHudWindow() else showHudWindow()
+                        },
                         onTapViewScreen = { handleViewScreenTap() },
+                        onTapMiniChat = {
+                            if (miniChatVisible) closeMiniChat() else openMiniChat()
+                        },
                         onDrag = { dx, dy ->
                             orbParams.x += dx.roundToInt()
                             orbParams.y += dy.roundToInt()
@@ -247,17 +304,20 @@ class UltronOverlayService : LifecycleService(), SavedStateRegistryOwner, ViewMo
 
     private fun attachHudOverlay() {
         hudParams = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
-            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            y = 72
+            gravity = Gravity.TOP or Gravity.START
+            x = 24
+            y = 76
+            softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
         }
 
         hudView = ComposeView(this).apply {
+            visibility = android.view.View.GONE
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
             setViewTreeLifecycleOwner(this@UltronOverlayService)
             setViewTreeViewModelStoreOwner(this@UltronOverlayService)
@@ -268,14 +328,29 @@ class UltronOverlayService : LifecycleService(), SavedStateRegistryOwner, ViewMo
                         visible = hudVisible,
                         transcript = liveTranscript,
                         reply = hudReply,
+                        commandInput = hudCommandText,
+                        busy = hudBusy,
                         pendingUpi = pendingUpi,
+                        needsAccessibility = needsAccessibility,
+                        onCommandInputChange = { hudCommandText = it },
+                        onSubmitCommand = { executeOverlayCommand(hudCommandText) },
+                        onMicCommand = { triggerVoiceSession() },
                         onViewScreen = { handleViewScreenTap() },
+                        onOpenMiniChat = { openMiniChat() },
+                        onOpenAccessibility = {
+                            needsAccessibility = false
+                            val accIntent = Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            CommunicationsHelper.launchIntentInSmallWindow(this@UltronOverlayService, accIntent)
+                        },
                         onLaunchPopUpUpi = { req ->
                             pendingUpi = null
                             UpiPaymentLauncher.launchUpiIntent(
                                 context = this@UltronOverlayService,
                                 request = req,
-                                preferPopUpWindow = true
+                                preferPopUpWindow = true,
+                                preferredApp = app.securePrefs.getPreferredUpiApp()
                             )
                         },
                         onQueueUpiReminder = { req ->
@@ -293,9 +368,15 @@ class UltronOverlayService : LifecycleService(), SavedStateRegistryOwner, ViewMo
                             hudReply = msg
                             app.speechEngine.speak(msg)
                         },
+                        onDrag = { dx, dy ->
+                            hudParams.x += dx.roundToInt()
+                            hudParams.y += dy.roundToInt()
+                            runCatching { windowManager.updateViewLayout(this, hudParams) }
+                        },
                         onDismiss = {
-                            hudVisible = false
+                            hideHudWindow()
                             pendingUpi = null
+                            needsAccessibility = false
                             app.speechEngine.cancelListening()
                             app.speechEngine.stopSpeaking()
                         }
@@ -305,6 +386,159 @@ class UltronOverlayService : LifecycleService(), SavedStateRegistryOwner, ViewMo
         }
 
         runCatching { windowManager.addView(hudView, hudParams) }
+    }
+
+    private fun showHudWindow() {
+        if (miniChatVisible) closeMiniChat()
+        hudVisible = true
+        syncHudWindowVisibilityAndFlags()
+    }
+
+    private fun hideHudWindow() {
+        hudVisible = false
+        syncHudWindowVisibilityAndFlags()
+    }
+
+    private fun syncHudWindowVisibilityAndFlags() {
+        val stepRunning = !UltronRuntimeState.agentStepStatus.value.isNullOrBlank()
+        val shouldShow = hudVisible && !stepRunning
+        hudParams.flags = if (shouldShow) {
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+        } else {
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+        }
+        hudView?.let { view ->
+            view.visibility = if (shouldShow) android.view.View.VISIBLE else android.view.View.GONE
+            runCatching { windowManager.updateViewLayout(view, hudParams) }
+        }
+    }
+
+    private fun attachMiniChatOverlay() {
+        miniChatParams = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = 32
+            y = 104
+            softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+        }
+
+        miniChatView = ComposeView(this).apply {
+            visibility = android.view.View.GONE
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
+            setViewTreeLifecycleOwner(this@UltronOverlayService)
+            setViewTreeViewModelStoreOwner(this@UltronOverlayService)
+            setViewTreeSavedStateRegistryOwner(this@UltronOverlayService)
+            setContent {
+                UltronTheme {
+                    MiniChatWindow(
+                        visible = miniChatVisible,
+                        selectedApp = miniChatApp,
+                        contactName = miniChatContact,
+                        messageText = miniChatMessage,
+                        statusText = miniChatStatus,
+                        sending = miniChatSending,
+                        onSelectApp = { miniChatApp = it },
+                        onContactChange = { miniChatContact = it },
+                        onMessageChange = { miniChatMessage = it },
+                        onSelectRecentChat = { entry ->
+                            miniChatApp = entry.appLabel
+                            miniChatContact = entry.conversationTitle.ifBlank { entry.senderTitle }
+                            miniChatStatus = "[${entry.appTag}] ${entry.messagePreview.take(64)}"
+                        },
+                        onDictateMessage = {
+                            miniChatStatus = "Listening for message..."
+                            app.speechEngine.startListening(
+                                onPartial = { partial -> miniChatMessage = partial },
+                                onResult = { final ->
+                                    miniChatMessage = final
+                                    miniChatStatus = "Voice message ready."
+                                },
+                                onError = { err -> miniChatStatus = err }
+                            )
+                        },
+                        onSend = {
+                            val target = miniChatContact.trim()
+                            val body = miniChatMessage.trim()
+                            val appFilter = if (miniChatApp.equals("Auto", ignoreCase = true)) "" else miniChatApp
+                            if (target.isEmpty() || body.isEmpty()) {
+                                miniChatStatus = "Enter contact and message."
+                            } else if (!miniChatSending) {
+                                miniChatSending = true
+                                miniChatStatus = "Sending..."
+                                lifecycleScope.launch(Dispatchers.IO) {
+                                    val outcome = CommunicationsHelper.sendMessageAlways(
+                                        context = this@UltronOverlayService,
+                                        contactName = target,
+                                        messageText = body,
+                                        appName = appFilter
+                                    )
+                                    launch(Dispatchers.Main) {
+                                        miniChatSending = false
+                                        miniChatStatus = outcome.summary
+                                        if (outcome.success) {
+                                            miniChatMessage = ""
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                        onLaunchAppPopup = {
+                            val appFilter = if (miniChatApp.equals("Auto", ignoreCase = true)) "" else miniChatApp
+                            val outcome = CommunicationsHelper.openMessagingSmallWindow(
+                                context = this@UltronOverlayService,
+                                appName = appFilter,
+                                contactName = miniChatContact,
+                                messageText = miniChatMessage
+                            )
+                            miniChatStatus = outcome.summary
+                            if (outcome.success) {
+                                closeMiniChat()
+                            }
+                        },
+                        onDrag = { dx, dy ->
+                            miniChatParams.x += dx.roundToInt()
+                            miniChatParams.y += dy.roundToInt()
+                            runCatching { windowManager.updateViewLayout(this, miniChatParams) }
+                        },
+                        onClose = { closeMiniChat() }
+                    )
+                }
+            }
+        }
+
+        runCatching { windowManager.addView(miniChatView, miniChatParams) }
+    }
+
+    private fun openMiniChat(appName: String = "", contact: String = "", message: String = "") {
+        hideHudWindow()
+        if (appName.isNotBlank()) miniChatApp = appName
+        if (contact.isNotBlank()) miniChatContact = contact
+        if (message.isNotBlank()) miniChatMessage = message
+        miniChatStatus = ""
+        miniChatVisible = true
+        miniChatParams.flags = WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+        miniChatView?.let { view ->
+            view.visibility = android.view.View.VISIBLE
+            runCatching { windowManager.updateViewLayout(view, miniChatParams) }
+        }
+    }
+
+    private fun closeMiniChat() {
+        miniChatVisible = false
+        miniChatParams.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+        miniChatView?.let { view ->
+            view.visibility = android.view.View.GONE
+            runCatching { windowManager.updateViewLayout(view, miniChatParams) }
+        }
     }
 
     private fun handleViewScreenTap() {
@@ -321,12 +555,12 @@ class UltronOverlayService : LifecycleService(), SavedStateRegistryOwner, ViewMo
         lifecycleScope.launch {
             val wasHudVisible = hudVisible
             if (wasHudVisible) {
-                hudVisible = false
+                hideHudWindow()
                 delay(120)
             }
             UltronRuntimeState.setCoreState(CoreActivityState.THINKING)
             val frameBase64 = ScreenCaptureHelper.captureFrameBase64()
-            hudVisible = true
+            showHudWindow()
             pendingUpi = null
             liveTranscript = "SCREEN VISION // FRAME CAPTURED"
 
@@ -353,9 +587,46 @@ class UltronOverlayService : LifecycleService(), SavedStateRegistryOwner, ViewMo
         }
     }
 
-    private fun triggerVoiceSession() {
-        hudVisible = true
+    private fun executeOverlayCommand(rawCommand: String) {
+        val command = rawCommand.trim()
+        if (command.isEmpty() || hudBusy) return
+        showHudWindow()
         pendingUpi = null
+        needsAccessibility = false
+        hudCommandText = ""
+        liveTranscript = command
+        hudReply = "Executing command in small window..."
+        hudBusy = true
+        UltronRuntimeState.setCoreState(CoreActivityState.THINKING)
+
+        lifecycleScope.launch {
+            try {
+                val result = app.geminiClient.processUserTurn(command)
+                hudReply = result.replyText
+                pendingUpi = result.pendingUpiRequest
+                needsAccessibility = result.requestAccessibilitySetup
+                UltronRuntimeState.setOverlayExchange(command, result.replyText)
+                if (result.requestScreenVisionConsent) {
+                    ScreenVisionConsentActivity.launch(this@UltronOverlayService, autoAnalyze = true)
+                }
+                if (result.isError) {
+                    UltronRuntimeState.setCoreState(CoreActivityState.IDLE)
+                } else {
+                    app.speechEngine.speak(result.replyText)
+                    if (!app.securePrefs.isVoiceRepliesEnabled()) {
+                        UltronRuntimeState.setCoreState(CoreActivityState.IDLE)
+                    }
+                }
+            } finally {
+                hudBusy = false
+            }
+        }
+    }
+
+    private fun triggerVoiceSession() {
+        showHudWindow()
+        pendingUpi = null
+        needsAccessibility = false
         liveTranscript = "Listening..."
         hudReply = ""
 
@@ -364,22 +635,7 @@ class UltronOverlayService : LifecycleService(), SavedStateRegistryOwner, ViewMo
                 liveTranscript = partial
             },
             onResult = { transcript ->
-                liveTranscript = transcript
-                hudReply = "Processing directive..."
-                lifecycleScope.launch {
-                    val result = app.geminiClient.processUserTurn(transcript)
-                    hudReply = result.replyText
-                    pendingUpi = result.pendingUpiRequest
-                    UltronRuntimeState.setOverlayExchange(transcript, result.replyText)
-                    if (result.requestScreenVisionConsent) {
-                        ScreenVisionConsentActivity.launch(this@UltronOverlayService, autoAnalyze = true)
-                    }
-                    if (result.isError) {
-                        UltronRuntimeState.setCoreState(CoreActivityState.IDLE)
-                    } else {
-                        app.speechEngine.speak(result.replyText)
-                    }
-                }
+                executeOverlayCommand(transcript)
             },
             onError = { err ->
                 hudReply = err
@@ -392,8 +648,10 @@ class UltronOverlayService : LifecycleService(), SavedStateRegistryOwner, ViewMo
         ScreenCaptureHelper.stopProjection()
         orbView?.let { runCatching { windowManager.removeView(it) } }
         hudView?.let { runCatching { windowManager.removeView(it) } }
+        miniChatView?.let { runCatching { windowManager.removeView(it) } }
         orbView = null
         hudView = null
+        miniChatView = null
         viewModelStore.clear()
         super.onDestroy()
     }
@@ -435,12 +693,16 @@ class UltronOverlayService : LifecycleService(), SavedStateRegistryOwner, ViewMo
 
 @Composable
 private fun FloatingOrbBadge(
+    hudOpen: Boolean,
     onTapOrb: () -> Unit,
+    onTapCmd: () -> Unit,
     onTapViewScreen: () -> Unit,
+    onTapMiniChat: () -> Unit,
     onDrag: (Float, Float) -> Unit
 ) {
     val coreState by UltronRuntimeState.coreState.collectAsState()
     val visionArmed by ScreenCaptureHelper.isArmed.collectAsState()
+    val recentChats by MessagingReplyCache.recentEntries.collectAsState()
     val composition by rememberLottieComposition(LottieCompositionSpec.RawRes(R.raw.ai_core))
     val speed = when (coreState) {
         CoreActivityState.LISTENING,
@@ -484,35 +746,104 @@ private fun FloatingOrbBadge(
             )
         }
 
-        Surface(
-            modifier = Modifier
-                .clip(RoundedCornerShape(50))
-                .clickable { onTapViewScreen() },
-            shape = RoundedCornerShape(50),
-            color = Color(0xE6080604),
-            border = BorderStroke(
-                width = 1.dp,
-                color = if (visionArmed) UltronGold else UltronOrange.copy(alpha = 0.75f)
-            )
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(3.dp)
+            Surface(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .clickable { onTapCmd() },
+                shape = RoundedCornerShape(50),
+                color = Color(0xE6080604),
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = if (hudOpen) UltronGold else UltronOrange.copy(alpha = 0.75f)
+                )
             ) {
-                Icon(
-                    imageVector = Icons.Default.Visibility,
-                    contentDescription = "View Screen",
-                    tint = if (visionArmed) UltronGold else UltronOrange,
-                    modifier = Modifier.size(12.dp)
+                Row(
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Terminal,
+                        contentDescription = "Small Command Window",
+                        tint = if (hudOpen) UltronGold else UltronOrange,
+                        modifier = Modifier.size(11.dp)
+                    )
+                    Text(
+                        text = "CMD",
+                        color = if (hudOpen) UltronGold else UltronTextPrimary,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 9.sp
+                    )
+                }
+            }
+
+            Surface(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .clickable { onTapViewScreen() },
+                shape = RoundedCornerShape(50),
+                color = Color(0xE6080604),
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = if (visionArmed) UltronGold else UltronOrange.copy(alpha = 0.75f)
                 )
-                Text(
-                    text = "VIEW",
-                    color = if (visionArmed) UltronGold else UltronTextPrimary,
-                    fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 9.sp
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Visibility,
+                        contentDescription = "View Screen",
+                        tint = if (visionArmed) UltronGold else UltronOrange,
+                        modifier = Modifier.size(11.dp)
+                    )
+                    Text(
+                        text = "VIEW",
+                        color = if (visionArmed) UltronGold else UltronTextPrimary,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 9.sp
+                    )
+                }
+            }
+
+            Surface(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .clickable { onTapMiniChat() },
+                shape = RoundedCornerShape(50),
+                color = Color(0xE6080604),
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = if (recentChats.isNotEmpty()) UltronGold else UltronOrange.copy(alpha = 0.75f)
                 )
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Chat,
+                        contentDescription = "Mini Messenger Small Window",
+                        tint = if (recentChats.isNotEmpty()) UltronGold else UltronOrange,
+                        modifier = Modifier.size(11.dp)
+                    )
+                    Text(
+                        text = if (recentChats.isNotEmpty()) "CHAT(${recentChats.size})" else "CHAT",
+                        color = if (recentChats.isNotEmpty()) UltronGold else UltronTextPrimary,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 9.sp
+                    )
+                }
             }
         }
     }
@@ -523,13 +854,23 @@ private fun TopHudCard(
     visible: Boolean,
     transcript: String,
     reply: String,
+    commandInput: String,
+    busy: Boolean,
     pendingUpi: UpiPaymentRequest?,
+    needsAccessibility: Boolean,
+    onCommandInputChange: (String) -> Unit,
+    onSubmitCommand: () -> Unit,
+    onMicCommand: () -> Unit,
     onViewScreen: () -> Unit,
+    onOpenMiniChat: () -> Unit,
+    onOpenAccessibility: () -> Unit,
     onLaunchPopUpUpi: (UpiPaymentRequest) -> Unit,
     onQueueUpiReminder: (UpiPaymentRequest) -> Unit,
+    onDrag: (Float, Float) -> Unit,
     onDismiss: () -> Unit
 ) {
     val coreState by UltronRuntimeState.coreState.collectAsState()
+    val agentStepStatus by UltronRuntimeState.agentStepStatus.collectAsState()
 
     AnimatedVisibility(
         visible = visible,
@@ -537,132 +878,156 @@ private fun TopHudCard(
         exit = fadeOut()
     ) {
         Surface(
-            modifier = Modifier
-                .padding(horizontal = 14.dp)
-                .widthIn(max = 520.dp)
-                .fillMaxWidth(),
+            modifier = Modifier.width(326.dp),
             shape = RoundedCornerShape(16.dp),
-            color = Color(0xEB070605),
-            border = BorderStroke(1.2.dp, UltronOrange.copy(alpha = 0.78f)),
-            shadowElevation = 12.dp
+            color = Color(0xF0070605),
+            border = BorderStroke(1.3.dp, UltronOrange.copy(alpha = 0.85f)),
+            shadowElevation = 14.dp
         ) {
-            Column(modifier = Modifier.padding(14.dp)) {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .pointerInput(Unit) {
+                            detectDragGestures { change, dragAmount ->
+                                change.consume()
+                                onDrag(dragAmount.x, dragAmount.y)
+                            }
+                        },
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
+                        Icon(
+                            imageVector = Icons.Default.DragIndicator,
+                            contentDescription = "Drag",
+                            tint = UltronTextMuted,
+                            modifier = Modifier.size(16.dp)
+                        )
                         Icon(
                             imageVector = Icons.Default.GraphicEq,
                             contentDescription = null,
                             tint = UltronGold,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(16.dp)
                         )
                         Text(
-                            text = "ULTRON // ${coreState.name}",
+                            text = "SMALL CMD // ${coreState.name}",
                             color = UltronGold,
                             fontFamily = FontFamily.Monospace,
                             fontWeight = FontWeight.Bold,
-                            fontSize = 12.sp,
-                            letterSpacing = 1.4.sp
+                            fontSize = 10.sp,
+                            letterSpacing = 1.sp
                         )
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Surface(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable { onViewScreen() },
-                            color = Color(0xFF1A0F00),
-                            border = BorderStroke(1.dp, UltronGold.copy(alpha = 0.6f))
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Visibility,
-                                    contentDescription = "View Screen",
-                                    tint = UltronGold,
-                                    modifier = Modifier.size(13.dp)
-                                )
-                                Spacer(Modifier.width(4.dp))
-                                Text(
-                                    text = "View Screen",
-                                    color = UltronGold,
-                                    fontFamily = FontFamily.Monospace,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
+                        IconButton(onClick = onOpenMiniChat, modifier = Modifier.size(26.dp)) {
+                            Icon(
+                                imageVector = Icons.Default.Chat,
+                                contentDescription = "Mini Messenger",
+                                tint = UltronOrange,
+                                modifier = Modifier.size(15.dp)
+                            )
                         }
-                        Spacer(Modifier.width(6.dp))
-                        IconButton(
-                            onClick = onDismiss,
-                            modifier = Modifier.size(28.dp)
-                        ) {
+                        IconButton(onClick = onViewScreen, modifier = Modifier.size(26.dp)) {
+                            Icon(
+                                imageVector = Icons.Default.Visibility,
+                                contentDescription = "View Screen",
+                                tint = UltronGold,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
+                        IconButton(onClick = onDismiss, modifier = Modifier.size(26.dp)) {
                             Icon(
                                 imageVector = Icons.Default.Close,
                                 contentDescription = "Close HUD",
                                 tint = UltronTextMuted,
-                                modifier = Modifier.size(18.dp)
+                                modifier = Modifier.size(16.dp)
                             )
                         }
                     }
                 }
 
                 if (transcript.isNotBlank()) {
-                    Spacer(modifier = Modifier.height(6.dp))
                     Text(
                         text = "> $transcript",
                         color = UltronOrange,
                         fontFamily = FontFamily.Monospace,
-                        fontSize = 12.sp
+                        fontSize = 11.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
 
-                if (reply.isNotBlank()) {
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = reply,
-                        color = UltronTextPrimary,
-                        fontSize = 14.sp,
-                        lineHeight = 20.sp
-                    )
+                val displayReply = agentStepStatus?.takeIf { it.isNotBlank() } ?: reply
+                if (displayReply.isNotBlank()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 140.dp)
+                            .verticalScroll(rememberScrollState())
+                    ) {
+                        Text(
+                            text = displayReply,
+                            color = if (!agentStepStatus.isNullOrBlank()) UltronGold else UltronTextPrimary,
+                            fontSize = 13.sp,
+                            lineHeight = 18.sp
+                        )
+                    }
+                }
+
+                if (needsAccessibility) {
+                    Button(
+                        onClick = onOpenAccessibility,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = UltronOrange,
+                            contentColor = UltronBlack
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "ENABLE ULTRON TOUCH CONTROL",
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
 
                 if (pendingUpi != null) {
-                    Spacer(modifier = Modifier.height(12.dp))
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .background(Color(0xFF140D04), RoundedCornerShape(10.dp))
                             .border(1.dp, UltronGold.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
-                            .padding(10.dp)
+                            .padding(9.dp)
                     ) {
                         Column {
                             Text(
-                                text = "UPI DISPATCH // ₹${String.format(Locale.US, "%.2f", pendingUpi.amountInr)} -> ${pendingUpi.contactName}",
+                                text = "UPI // ₹${String.format(Locale.US, "%.2f", pendingUpi.amountInr)} -> ${pendingUpi.contactName}",
                                 color = UltronGold,
                                 fontFamily = FontFamily.Monospace,
                                 fontWeight = FontWeight.Bold,
-                                fontSize = 12.sp
+                                fontSize = 11.sp
                             )
                             Text(
-                                text = "${pendingUpi.upiId} • Launch FamPay in pop-up window or queue reminder?",
+                                text = pendingUpi.upiId,
                                 color = UltronTextMuted,
-                                fontSize = 12.sp,
-                                modifier = Modifier.padding(top = 2.dp, bottom = 8.dp)
+                                fontSize = 11.sp,
+                                modifier = Modifier.padding(top = 2.dp, bottom = 6.dp)
                             )
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Button(
                                     onClick = { onLaunchPopUpUpi(pendingUpi) },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = UltronOrange,
                                         contentColor = UltronBlack
@@ -672,16 +1037,17 @@ private fun TopHudCard(
                                     Icon(
                                         imageVector = Icons.Default.OpenInNew,
                                         contentDescription = null,
-                                        modifier = Modifier.size(15.dp)
+                                        modifier = Modifier.size(13.dp)
                                     )
                                     Text(
-                                        text = " Pop-up FamPay",
-                                        fontSize = 12.sp,
+                                        text = " Pop-up Pay",
+                                        fontSize = 11.sp,
                                         fontWeight = FontWeight.Bold
                                     )
                                 }
                                 OutlinedButton(
                                     onClick = { onQueueUpiReminder(pendingUpi) },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                                     border = BorderStroke(1.dp, UltronGold),
                                     colors = ButtonDefaults.outlinedButtonColors(contentColor = UltronGold),
                                     modifier = Modifier.weight(1f)
@@ -689,17 +1055,344 @@ private fun TopHudCard(
                                     Icon(
                                         imageVector = Icons.Default.NotificationsActive,
                                         contentDescription = null,
-                                        modifier = Modifier.size(15.dp)
+                                        modifier = Modifier.size(13.dp)
                                     )
                                     Text(
-                                        text = " Queue Reminder",
-                                        fontSize = 12.sp,
+                                        text = " Queue",
+                                        fontSize = 11.sp,
                                         fontWeight = FontWeight.SemiBold
                                     )
                                 }
                             }
                         }
                     }
+                }
+
+                // Compact Command Input Row (type OR voice anytime in small window)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    OutlinedTextField(
+                        value = commandInput,
+                        onValueChange = onCommandInputChange,
+                        placeholder = {
+                            Text(
+                                text = "Any command (small window)...",
+                                color = UltronTextMuted,
+                                fontSize = 11.sp
+                            )
+                        },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                        keyboardActions = KeyboardActions(onSend = { onSubmitCommand() }),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = UltronGold,
+                            unfocusedBorderColor = UltronOutline,
+                            focusedTextColor = UltronTextPrimary,
+                            unfocusedTextColor = UltronTextPrimary,
+                            cursorColor = UltronGold,
+                            focusedContainerColor = UltronSurface,
+                            unfocusedContainerColor = UltronSurface
+                        ),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(
+                        onClick = onMicCommand,
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(UltronSurface)
+                            .border(1.dp, UltronGold, CircleShape)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Mic,
+                            contentDescription = "Voice Command",
+                            tint = UltronGold,
+                            modifier = Modifier.size(17.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = onSubmitCommand,
+                        enabled = commandInput.isNotBlank() && !busy,
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(if (commandInput.isNotBlank() && !busy) UltronOrange else UltronSurface)
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.Send,
+                            contentDescription = "Run Command",
+                            tint = if (commandInput.isNotBlank() && !busy) UltronBlack else UltronTextMuted,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MiniChatWindow(
+    visible: Boolean,
+    selectedApp: String,
+    contactName: String,
+    messageText: String,
+    statusText: String,
+    sending: Boolean,
+    onSelectApp: (String) -> Unit,
+    onContactChange: (String) -> Unit,
+    onMessageChange: (String) -> Unit,
+    onSelectRecentChat: (MessagingReplyEntry) -> Unit,
+    onDictateMessage: () -> Unit,
+    onSend: () -> Unit,
+    onLaunchAppPopup: () -> Unit,
+    onDrag: (Float, Float) -> Unit,
+    onClose: () -> Unit
+) {
+    if (!visible) return
+    val recentChats by MessagingReplyCache.recentEntries.collectAsState()
+    val appChoices = listOf("Auto", "WhatsApp", "Instagram", "Telegram", "Messages", "Snapchat", "Messenger", "Discord")
+
+    Surface(
+        modifier = Modifier.width(312.dp),
+        shape = RoundedCornerShape(16.dp),
+        color = Color(0xF0070605),
+        border = BorderStroke(1.3.dp, UltronGold.copy(alpha = 0.85f)),
+        shadowElevation = 14.dp
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            // Draggable Title Bar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .pointerInput(Unit) {
+                        detectDragGestures { change, dragAmount ->
+                            change.consume()
+                            onDrag(dragAmount.x, dragAmount.y)
+                        }
+                    },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.DragIndicator,
+                        contentDescription = "Drag",
+                        tint = UltronTextMuted,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Icon(
+                        imageVector = Icons.Default.Chat,
+                        contentDescription = null,
+                        tint = UltronGold,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = "MINI MESSENGER",
+                        color = UltronGold,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 11.sp,
+                        letterSpacing = 1.1.sp
+                    )
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = onLaunchAppPopup, modifier = Modifier.size(26.dp)) {
+                        Icon(
+                            imageVector = Icons.Default.OpenInNew,
+                            contentDescription = "Pop-up Messaging App",
+                            tint = UltronOrange,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                    IconButton(onClick = onClose, modifier = Modifier.size(26.dp)) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Close Mini Messenger",
+                            tint = UltronTextMuted,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+            }
+
+            // Target app selector chips (All Messaging Apps)
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                items(appChoices, key = { it }) { appItem ->
+                    val isSel = selectedApp.equals(appItem, ignoreCase = true)
+                    FilterChip(
+                        selected = isSel,
+                        onClick = { onSelectApp(appItem) },
+                        label = {
+                            Text(
+                                text = appItem,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 10.sp
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = UltronOrange,
+                            selectedLabelColor = UltronBlack,
+                            containerColor = UltronSurface,
+                            labelColor = UltronTextMuted
+                        )
+                    )
+                }
+            }
+
+            if (recentChats.isNotEmpty()) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(recentChats, key = { it.key }) { chat ->
+                        val label = chat.conversationTitle.ifBlank { chat.senderTitle }
+                        val selected = contactName.equals(label, ignoreCase = true)
+                        FilterChip(
+                            selected = selected,
+                            onClick = { onSelectRecentChat(chat) },
+                            label = {
+                                Text(
+                                    text = "[${chat.appTag}] ${label.take(16)}",
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 10.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = UltronGold,
+                                selectedLabelColor = UltronBlack,
+                                containerColor = UltronSurface,
+                                labelColor = UltronTextPrimary
+                            )
+                        )
+                    }
+                }
+            }
+
+            OutlinedTextField(
+                value = contactName,
+                onValueChange = onContactChange,
+                placeholder = { Text("Friend / username...", color = UltronTextMuted, fontSize = 12.sp) },
+                singleLine = true,
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = UltronGold,
+                    unfocusedBorderColor = UltronOutline,
+                    focusedTextColor = UltronTextPrimary,
+                    unfocusedTextColor = UltronTextPrimary,
+                    cursorColor = UltronGold,
+                    focusedContainerColor = UltronSurface,
+                    unfocusedContainerColor = UltronSurface
+                ),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                OutlinedTextField(
+                    value = messageText,
+                    onValueChange = onMessageChange,
+                    placeholder = { Text("Message...", color = UltronTextMuted, fontSize = 12.sp) },
+                    maxLines = 2,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = UltronOrange,
+                        unfocusedBorderColor = UltronOutline,
+                        focusedTextColor = UltronTextPrimary,
+                        unfocusedTextColor = UltronTextPrimary,
+                        cursorColor = UltronGold,
+                        focusedContainerColor = UltronSurface,
+                        unfocusedContainerColor = UltronSurface
+                    ),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.weight(1f)
+                )
+
+                IconButton(
+                    onClick = onDictateMessage,
+                    modifier = Modifier
+                        .size(42.dp)
+                        .clip(CircleShape)
+                        .background(UltronSurface)
+                        .border(1.dp, UltronOrange, CircleShape)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Mic,
+                        contentDescription = "Dictate Message",
+                        tint = UltronGold,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+
+            if (statusText.isNotBlank()) {
+                Text(
+                    text = statusText,
+                    color = UltronGold,
+                    fontSize = 11.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(
+                    onClick = onSend,
+                    enabled = !sending,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = UltronOrange,
+                        contentColor = UltronBlack
+                    ),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.Send,
+                        contentDescription = null,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        text = if (sending) "SENDING" else "SEND",
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                OutlinedButton(
+                    onClick = onLaunchAppPopup,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    border = BorderStroke(1.dp, UltronGold),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = UltronGold),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.OpenInNew,
+                        contentDescription = null,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        text = "POP-UP APP",
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
                 }
             }
         }

@@ -32,8 +32,11 @@ import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Shop
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -71,6 +74,7 @@ fun AppDrawerSheet(
     visible: Boolean,
     apps: List<InstalledAppInfo>,
     onLaunchApp: (InstalledAppInfo) -> Unit,
+    onSearchPlayStore: (String) -> Unit,
     onRefreshApps: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -192,6 +196,39 @@ fun AppDrawerSheet(
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.fillMaxWidth()
             )
+
+            if (query.isNotBlank()) {
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = {
+                        onSearchPlayStore(query.trim())
+                        onDismiss()
+                    },
+                    border = BorderStroke(1.dp, UltronGold.copy(alpha = 0.7f)),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = UltronSurface,
+                        contentColor = UltronGold
+                    ),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Shop,
+                        contentDescription = null,
+                        tint = UltronOrange,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "SEARCH \"${query.trim()}\" ON PLAY STORE",
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
 
             Spacer(Modifier.height(12.dp))
 

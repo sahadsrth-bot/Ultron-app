@@ -98,6 +98,12 @@ class MainActivity : ComponentActivity() {
                     onOpenNotificationAccess = {
                         startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
                     },
+                    isAccessibilityEnabled = {
+                        com.ultron.ai.service.UltronAccessibilityService.isEnabled(this)
+                    },
+                    onOpenAccessibilitySettings = {
+                        startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                    },
                     onOpenDefaultHomeSettings = { openHomeLauncherChooser() },
                     onToggleOverlay = {
                         if (!Settings.canDrawOverlays(this)) {
@@ -190,6 +196,8 @@ private fun UltronRootScaffold(
     onRequestOverlayPermission: () -> Unit,
     onOpenWallpaperPicker: () -> Unit,
     onOpenNotificationAccess: () -> Unit,
+    isAccessibilityEnabled: () -> Boolean,
+    onOpenAccessibilitySettings: () -> Unit,
     onOpenDefaultHomeSettings: () -> Unit,
     onToggleOverlay: () -> Unit
 ) {
@@ -224,6 +232,7 @@ private fun UltronRootScaffold(
     val dockItems by viewModel.dockItems.collectAsState()
     val installedApps by viewModel.installedApps.collectAsState()
     val statusBanner by viewModel.statusBanner.collectAsState()
+    val agentStepStatus by viewModel.agentStepStatus.collectAsState()
     val screenVisionArmed by com.ultron.ai.vision.ScreenCaptureHelper.isArmed.collectAsState()
 
     val permissionLauncher = rememberLauncherForActivityResult(
@@ -358,6 +367,7 @@ private fun UltronRootScaffold(
                         messages = messages,
                         queuedPayments = queuedPayments,
                         partialTranscript = partialTranscript,
+                        agentStepStatus = agentStepStatus,
                         onSendCommand = { viewModel.sendCommand(it) },
                         onStartVoice = {
                             if (hasAudioPermission()) {
@@ -394,9 +404,11 @@ private fun UltronRootScaffold(
 
                     2 -> UpiVaultScreen(
                         contacts = contacts,
+                        preferredUpiApp = settings.preferredUpiApp,
+                        onSelectPreferredUpiApp = { viewModel.savePreferredUpiApp(it) },
                         onAddContact = { n, u -> viewModel.addUpiContact(n, u) },
                         onDeleteContact = { viewModel.deleteUpiContact(it) },
-                        onPayContact = { c, amt -> viewModel.launchDirectUpi(c, amt) }
+                        onPayContact = { c, amt, appChoice -> viewModel.launchDirectUpi(c, amt, appChoice) }
                     )
 
                     3 -> SettingsScreen(
@@ -409,16 +421,16 @@ private fun UltronRootScaffold(
                         notificationListenerEnabled = isNotificationAccessEnabled(),
                         overlayRunning = overlayRunning,
                         screenVisionArmed = screenVisionArmed,
+                        accessibilityEnabled = isAccessibilityEnabled(),
                         isDefaultHomeLauncher = viewModel.isDefaultHomeLauncher(),
                         onSaveGeminiKey = { viewModel.saveGeminiKey(it) },
                         onSaveGoldKey = { viewModel.saveGoldKey(it) },
                         onSaveDigiGoldGrams = { viewModel.saveDigiGoldGrams(it) },
                         onRefreshDigiGold = { viewModel.refreshDigiGold() },
                         onToggleVoiceReplies = { viewModel.setVoiceRepliesEnabled(it) },
-                        onSaveElevenLabsKey = { viewModel.saveElevenLabsKey(it) },
-                        onToggleElevenLabs = { viewModel.setElevenLabsEnabled(it) },
+                        onToggleGeminiTts = { viewModel.setGeminiTtsEnabled(it) },
                         onSelectVoiceLanguageMode = { viewModel.setVoiceLanguageMode(it) },
-                        onSaveElevenLabsVoiceIds = { en, hi, gu -> viewModel.saveElevenLabsVoiceIds(en, hi, gu) },
+                        onSelectGeminiVoice = { langCode, voiceName -> viewModel.selectGeminiVoice(langCode, voiceName) },
                         onPreviewLanguageVoice = { viewModel.previewLanguageVoice(it) },
                         onSelectVoice = { viewModel.selectVoice(it) },
                         onVoicePitchChange = { viewModel.setVoicePitch(it) },
@@ -435,6 +447,7 @@ private fun UltronRootScaffold(
                                 com.ultron.ai.vision.ScreenVisionConsentActivity.launch(context, autoAnalyze = false)
                             }
                         },
+                        onOpenAccessibilitySettings = onOpenAccessibilitySettings,
                         onOpenNotificationAccess = onOpenNotificationAccess,
                         onOpenDefaultHomeSettings = onOpenDefaultHomeSettings
                     )
@@ -446,6 +459,7 @@ private fun UltronRootScaffold(
             visible = appDrawerOpen,
             apps = installedApps,
             onLaunchApp = { viewModel.launchInstalledApp(it) },
+            onSearchPlayStore = { viewModel.searchPlayStore(it) },
             onRefreshApps = { viewModel.refreshLauncherApps() },
             onDismiss = { appDrawerOpen = false }
         )

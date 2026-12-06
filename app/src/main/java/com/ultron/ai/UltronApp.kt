@@ -46,7 +46,8 @@ class UltronApp : Application() {
             memoryDao = database.memoryFactDao(),
             contactDao = database.upiContactDao(),
             digiGoldRepo = digiGoldRepository,
-            telemetryRepo = telemetryRepository
+            telemetryRepo = telemetryRepository,
+            launcherRepo = launcherRepository
         )
         speechEngine = UltronSpeechEngine(this, securePrefs)
     }

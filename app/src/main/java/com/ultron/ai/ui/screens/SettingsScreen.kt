@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.VolumeUp
@@ -68,6 +69,7 @@ import com.ultron.ai.ui.theme.UltronOutline
 import com.ultron.ai.ui.theme.UltronSurface
 import com.ultron.ai.ui.theme.UltronTextMuted
 import com.ultron.ai.ui.theme.UltronTextPrimary
+import com.ultron.ai.voice.GeminiTtsClient
 import com.ultron.ai.voice.UltronVoiceLanguage
 import com.ultron.ai.voice.UltronVoiceOption
 import java.util.Locale
@@ -84,16 +86,16 @@ fun SettingsScreen(
     notificationListenerEnabled: Boolean,
     overlayRunning: Boolean,
     screenVisionArmed: Boolean,
+    accessibilityEnabled: Boolean,
     isDefaultHomeLauncher: Boolean,
     onSaveGeminiKey: (String) -> Unit,
     onSaveGoldKey: (String) -> Unit,
     onSaveDigiGoldGrams: (String) -> Unit,
     onRefreshDigiGold: () -> Unit,
     onToggleVoiceReplies: (Boolean) -> Unit,
-    onSaveElevenLabsKey: (String) -> Unit,
-    onToggleElevenLabs: (Boolean) -> Unit,
+    onToggleGeminiTts: (Boolean) -> Unit,
     onSelectVoiceLanguageMode: (String) -> Unit,
-    onSaveElevenLabsVoiceIds: (String, String, String) -> Unit,
+    onSelectGeminiVoice: (String, String) -> Unit,
     onPreviewLanguageVoice: (UltronVoiceLanguage) -> Unit,
     onSelectVoice: (String) -> Unit,
     onVoicePitchChange: (Float) -> Unit,
@@ -104,16 +106,13 @@ fun SettingsScreen(
     onOpenWallpaperPicker: () -> Unit,
     onToggleOverlayService: () -> Unit,
     onArmScreenVision: () -> Unit,
+    onOpenAccessibilitySettings: () -> Unit,
     onOpenNotificationAccess: () -> Unit,
     onOpenDefaultHomeSettings: () -> Unit
 ) {
     var geminiKeyInput by remember { mutableStateOf("") }
     var showGeminiKey by remember { mutableStateOf(false) }
-    var elevenKeyInput by remember { mutableStateOf("") }
-    var showElevenKey by remember { mutableStateOf(false) }
-    var voiceEnInput by remember(settings.elevenVoiceEn) { mutableStateOf(settings.elevenVoiceEn) }
-    var voiceHiInput by remember(settings.elevenVoiceHi) { mutableStateOf(settings.elevenVoiceHi) }
-    var voiceGuInput by remember(settings.elevenVoiceGu) { mutableStateOf(settings.elevenVoiceGu) }
+    var activeVoiceSlot by remember { mutableStateOf(SecurePrefsManager.LANG_EN) }
     var goldKeyInput by remember { mutableStateOf("") }
     var gramsInput by remember(settings.digiGoldGrams) {
         mutableStateOf(
@@ -340,12 +339,12 @@ fun SettingsScreen(
                     )
                 }
 
-                // ElevenLabs Multilingual Core
+                // Gemini Multilingual Neural Voices (All 30 Prebuilt Voices)
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(10.dp),
                     color = UltronBlack,
-                    border = BorderStroke(1.dp, if (settings.hasElevenLabsKey) UltronGold else UltronOutline)
+                    border = BorderStroke(1.dp, if (settings.hasGeminiKey) UltronGold else UltronOutline)
                 ) {
                     Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(
@@ -355,63 +354,30 @@ fun SettingsScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "ELEVENLABS NEURAL VOICE (v3)",
+                                    text = "GEMINI NEURAL VOICES (${GeminiTtsClient.ALL_GEMINI_VOICES.size} VOICES)",
                                     color = UltronGold,
                                     fontFamily = FontFamily.Monospace,
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 11.sp
                                 )
                                 Text(
-                                    text = if (settings.hasElevenLabsKey) "Status: Key encrypted (EN / HI / GU active)"
-                                    else "Status: Add key below to enable ElevenLabs",
-                                    color = if (settings.hasElevenLabsKey) UltronGold else UltronTextMuted,
+                                    text = if (settings.hasGeminiKey) {
+                                        "Status: Active via encrypted Gemini key (EN / HI / GU)"
+                                    } else {
+                                        "Status: Save Gemini API key above to enable neural voices"
+                                    },
+                                    color = if (settings.hasGeminiKey) UltronGold else UltronTextMuted,
                                     fontSize = 11.sp
                                 )
                             }
                             Switch(
-                                checked = settings.elevenLabsEnabled,
-                                onCheckedChange = onToggleElevenLabs,
+                                checked = settings.geminiTtsEnabled,
+                                onCheckedChange = onToggleGeminiTts,
                                 colors = SwitchDefaults.colors(
                                     checkedThumbColor = UltronBlack,
                                     checkedTrackColor = UltronOrange
                                 )
                             )
-                        }
-
-                        OutlinedTextField(
-                            value = elevenKeyInput,
-                            onValueChange = { elevenKeyInput = it },
-                            placeholder = { Text("Paste ElevenLabs API key (sk_...)", color = UltronTextMuted, fontSize = 11.sp) },
-                            singleLine = true,
-                            visualTransformation = if (showElevenKey) VisualTransformation.None else PasswordVisualTransformation(),
-                            trailingIcon = {
-                                IconButton(onClick = { showElevenKey = !showElevenKey }) {
-                                    Icon(
-                                        imageVector = if (showElevenKey) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                        contentDescription = "Toggle ElevenLabs key visibility",
-                                        tint = UltronTextMuted
-                                    )
-                                }
-                            },
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = UltronOrange,
-                                unfocusedBorderColor = UltronOutline,
-                                focusedTextColor = UltronTextPrimary,
-                                unfocusedTextColor = UltronTextPrimary
-                            ),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Button(
-                            onClick = {
-                                if (elevenKeyInput.isNotBlank()) {
-                                    onSaveElevenLabsKey(elevenKeyInput)
-                                    elevenKeyInput = ""
-                                }
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = UltronOrange, contentColor = UltronBlack),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text("ENCRYPT & SAVE ELEVENLABS KEY", fontWeight = FontWeight.Bold, fontSize = 11.sp)
                         }
 
                         Text(
@@ -448,51 +414,136 @@ fun SettingsScreen(
                             }
                         }
 
-                        OutlinedTextField(
-                            value = voiceEnInput,
-                            onValueChange = { voiceEnInput = it },
-                            label = { Text("English Voice ID", color = UltronTextMuted, fontSize = 11.sp) },
-                            singleLine = true,
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = UltronOrange,
-                                unfocusedBorderColor = UltronOutline,
-                                focusedTextColor = UltronTextPrimary,
-                                unfocusedTextColor = UltronTextPrimary
-                            ),
-                            modifier = Modifier.fillMaxWidth()
+                        Text(
+                            text = "ASSIGN VOICE FOR LANGUAGE SLOT",
+                            color = UltronTextMuted,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 10.sp
                         )
-                        OutlinedTextField(
-                            value = voiceHiInput,
-                            onValueChange = { voiceHiInput = it },
-                            label = { Text("Hindi Voice ID", color = UltronTextMuted, fontSize = 11.sp) },
-                            singleLine = true,
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = UltronOrange,
-                                unfocusedBorderColor = UltronOutline,
-                                focusedTextColor = UltronTextPrimary,
-                                unfocusedTextColor = UltronTextPrimary
-                            ),
-                            modifier = Modifier.fillMaxWidth()
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            val slots = listOf(
+                                SecurePrefsManager.LANG_EN to "EN: ${settings.geminiVoiceEn}",
+                                SecurePrefsManager.LANG_HI to "HI: ${settings.geminiVoiceHi}",
+                                SecurePrefsManager.LANG_GU to "GU: ${settings.geminiVoiceGu}",
+                                "all" to "Apply All"
+                            )
+                            items(slots, key = { it.first }) { (slotKey, slotLabel) ->
+                                FilterChip(
+                                    selected = activeVoiceSlot == slotKey,
+                                    onClick = { activeVoiceSlot = slotKey },
+                                    label = {
+                                        Text(
+                                            text = slotLabel,
+                                            fontFamily = FontFamily.Monospace,
+                                            fontSize = 11.sp
+                                        )
+                                    },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = UltronGold,
+                                        selectedLabelColor = UltronBlack,
+                                        containerColor = UltronSurface,
+                                        labelColor = UltronTextPrimary
+                                    )
+                                )
+                            }
+                        }
+
+                        val currentSlotVoice = when (activeVoiceSlot) {
+                            SecurePrefsManager.LANG_HI -> settings.geminiVoiceHi
+                            SecurePrefsManager.LANG_GU -> settings.geminiVoiceGu
+                            SecurePrefsManager.LANG_EN -> settings.geminiVoiceEn
+                            else -> if (
+                                settings.geminiVoiceEn == settings.geminiVoiceHi &&
+                                settings.geminiVoiceEn == settings.geminiVoiceGu
+                            ) settings.geminiVoiceEn else ""
+                        }
+
+                        val recLangKey = when (activeVoiceSlot) {
+                            SecurePrefsManager.LANG_HI -> SecurePrefsManager.LANG_HI
+                            SecurePrefsManager.LANG_GU -> SecurePrefsManager.LANG_GU
+                            else -> SecurePrefsManager.LANG_EN
+                        }
+                        val recommendedList = GeminiTtsClient.RECOMMENDED_VOICES_BY_LANG[recLangKey].orEmpty()
+                        val recommendedLabel = when (recLangKey) {
+                            SecurePrefsManager.LANG_HI -> "RECOMMENDED FOR HINDI"
+                            SecurePrefsManager.LANG_GU -> "RECOMMENDED FOR GUJARATI"
+                            else -> "RECOMMENDED FOR ENGLISH"
+                        }
+
+                        Text(
+                            text = recommendedLabel,
+                            color = UltronGold,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 10.sp
                         )
-                        OutlinedTextField(
-                            value = voiceGuInput,
-                            onValueChange = { voiceGuInput = it },
-                            label = { Text("Gujarati Voice ID", color = UltronTextMuted, fontSize = 11.sp) },
-                            singleLine = true,
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = UltronOrange,
-                                unfocusedBorderColor = UltronOutline,
-                                focusedTextColor = UltronTextPrimary,
-                                unfocusedTextColor = UltronTextPrimary
-                            ),
-                            modifier = Modifier.fillMaxWidth()
-                        )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(recommendedList, key = { it.voiceName }) { rec ->
+                                val isSelected = currentSlotVoice == rec.voiceName
+                                FilterChip(
+                                    selected = isSelected,
+                                    onClick = { onSelectGeminiVoice(activeVoiceSlot, rec.voiceName) },
+                                    label = {
+                                        Text(
+                                            text = "★ ${rec.voiceName} (${rec.badge})",
+                                            fontFamily = FontFamily.Monospace,
+                                            fontSize = 11.sp
+                                        )
+                                    },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = UltronGold,
+                                        selectedLabelColor = UltronBlack,
+                                        containerColor = UltronSurface,
+                                        labelColor = UltronGold
+                                    )
+                                )
+                            }
+                        }
+
                         OutlinedButton(
-                            onClick = { onSaveElevenLabsVoiceIds(voiceEnInput, voiceHiInput, voiceGuInput) },
-                            border = BorderStroke(1.dp, UltronGold),
+                            onClick = {
+                                onSelectGeminiVoice(SecurePrefsManager.LANG_EN, SecurePrefsManager.DEFAULT_GEMINI_VOICE_EN)
+                                onSelectGeminiVoice(SecurePrefsManager.LANG_HI, SecurePrefsManager.DEFAULT_GEMINI_VOICE_HI)
+                                onSelectGeminiVoice(SecurePrefsManager.LANG_GU, SecurePrefsManager.DEFAULT_GEMINI_VOICE_GU)
+                            },
+                            border = BorderStroke(1.dp, UltronGold.copy(alpha = 0.7f)),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text("SAVE VOICE IDS", color = UltronGold, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                            Text(
+                                text = "APPLY BEST: EN Charon • HI Orus • GU Sadaltager",
+                                color = UltronGold,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+
+                        Text(
+                            text = "ALL 30 GEMINI VOICES (TAP TO SELECT & PREVIEW)",
+                            color = UltronTextMuted,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 10.sp
+                        )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(GeminiTtsClient.ALL_GEMINI_VOICES, key = { it.name }) { voice ->
+                                val isSelected = currentSlotVoice == voice.name
+                                FilterChip(
+                                    selected = isSelected,
+                                    onClick = { onSelectGeminiVoice(activeVoiceSlot, voice.name) },
+                                    label = {
+                                        Text(
+                                            text = "${voice.name} • ${voice.tone}",
+                                            fontFamily = FontFamily.Monospace,
+                                            fontSize = 11.sp
+                                        )
+                                    },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = UltronOrange,
+                                        selectedLabelColor = UltronBlack,
+                                        containerColor = UltronSurface,
+                                        labelColor = UltronTextPrimary
+                                    )
+                                )
+                            }
                         }
 
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -708,10 +759,26 @@ fun SettingsScreen(
                     Icon(Icons.Default.NotificationsActive, contentDescription = null, tint = UltronOrange)
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        text = if (notificationListenerEnabled) "FAMPAY TELEMETRY ACTIVE (CONFIGURE)"
-                        else "ENABLE FAMPAY & BANK NOTIFICATION ACCESS",
+                        text = if (notificationListenerEnabled) "UPI & BANK TELEMETRY ACTIVE (CONFIGURE)"
+                        else "ENABLE UPI & BANK NOTIFICATION ACCESS",
                         color = UltronTextPrimary,
                         fontSize = 12.sp
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = onOpenAccessibilitySettings,
+                    border = BorderStroke(1.dp, if (accessibilityEnabled) UltronGold else UltronOrange),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Default.TouchApp, contentDescription = null, tint = UltronGold)
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = if (accessibilityEnabled) "SCREEN TOUCH CONTROL ACTIVE (ACCESSIBILITY)"
+                        else "ENABLE SCREEN TOUCH CONTROL (ACCESSIBILITY)",
+                        color = UltronGold,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
                     )
                 }
 

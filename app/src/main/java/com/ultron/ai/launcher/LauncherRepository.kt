@@ -7,11 +7,13 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.drawable.Drawable
+import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
 import android.provider.Telephony
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import com.ultron.ai.comms.CommunicationsHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -25,7 +27,7 @@ data class InstalledAppInfo(
 enum class DockSlotType {
     PHONE,
     MESSAGES,
-    FAMPAY,
+    UPI,
     CODM,
     CAMERA
 }
@@ -91,9 +93,21 @@ class LauncherRepository(private val context: Context) {
                     it.label.equals("Messages", ignoreCase = true)
             }
 
-        // 3. FamPay
-        val famPayApp = byPkg["com.fampay.in"]
-            ?: installedApps.firstOrNull { it.label.contains("fampay", ignoreCase = true) }
+        // 3. UPI App (FamPay / GPay / PhonePe / Paytm / BHIM / any installed UPI app)
+        val upiApp = byPkg["com.google.android.apps.nbu.paisa.user"]
+            ?: byPkg["com.phonepe.app"]
+            ?: byPkg["net.one97.paytm"]
+            ?: byPkg["com.fampay.in"]
+            ?: byPkg["in.org.npci.upiapp"]
+            ?: installedApps.firstOrNull {
+                it.label.contains("fampay", ignoreCase = true) ||
+                    it.label.contains("famapp", ignoreCase = true) ||
+                    it.label.contains("google pay", ignoreCase = true) ||
+                    it.label.contains("gpay", ignoreCase = true) ||
+                    it.label.contains("phonepe", ignoreCase = true) ||
+                    it.label.contains("paytm", ignoreCase = true) ||
+                    it.label.contains("bhim", ignoreCase = true)
+            }
 
         // 4. CODM
         val codmApp = byPkg["com.activision.callofduty.shooter"]
@@ -118,7 +132,7 @@ class LauncherRepository(private val context: Context) {
         return listOf(
             DockAppItem(DockSlotType.PHONE, "Phone", phoneApp?.packageName, phoneApp?.icon),
             DockAppItem(DockSlotType.MESSAGES, "Messages", messagesApp?.packageName, messagesApp?.icon),
-            DockAppItem(DockSlotType.FAMPAY, "FamPay", famPayApp?.packageName ?: "com.fampay.in", famPayApp?.icon),
+            DockAppItem(DockSlotType.UPI, upiApp?.label?.take(8) ?: "UPI Pay", upiApp?.packageName, upiApp?.icon),
             DockAppItem(DockSlotType.CODM, "CODM", codmApp?.packageName ?: "com.activision.callofduty.shooter", codmApp?.icon),
             DockAppItem(DockSlotType.CAMERA, "Camera", cameraApp?.packageName, cameraApp?.icon)
         )
@@ -145,8 +159,9 @@ class LauncherRepository(private val context: Context) {
         val fallback = when (item.slot) {
             DockSlotType.PHONE -> Intent(Intent.ACTION_DIAL)
             DockSlotType.MESSAGES -> Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_MESSAGING)
+            DockSlotType.UPI -> Intent(Intent.ACTION_VIEW, Uri.parse("upi://pay"))
             DockSlotType.CAMERA -> Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA)
-            DockSlotType.FAMPAY, DockSlotType.CODM -> return false
+            DockSlotType.CODM -> return false
         }.apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
@@ -156,14 +171,136 @@ class LauncherRepository(private val context: Context) {
         }.getOrDefault(false)
     }
 
-    fun launchPackage(packageName: String): Boolean {
+    fun launchPackage(packageName: String, smallWindow: Boolean = false): Boolean {
         val launchIntent = pm.getLaunchIntentForPackage(packageName)?.apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
         } ?: return false
-        return runCatching {
-            context.startActivity(launchIntent)
-            true
-        }.getOrDefault(false)
+        return if (smallWindow) {
+            CommunicationsHelper.launchIntentInSmallWindow(context, launchIntent)
+        } else {
+            runCatching {
+                context.startActivity(launchIntent)
+                true
+            }.getOrDefault(false)
+        }
+    }
+
+    suspend fun launchAppByQuery(query: String, smallWindow: Boolean = false): Pair<Boolean, String> {
+        val clean = query.trim()
+        if (clean.isEmpty()) return false to "Empty app name."
+        val lower = clean.lowercase()
+
+        val aliasPackage = APP_ALIASES[lower]
+        if (aliasPackage != null && launchPackage(aliasPackage, smallWindow)) {
+            return true to aliasPackage
+        }
+
+        val apps = loadInstalledApps()
+        val match = apps.firstOrNull { it.label.equals(clean, ignoreCase = true) }
+            ?: apps.firstOrNull { it.packageName.equals(clean, ignoreCase = true) }
+            ?: apps.firstOrNull { it.label.startsWith(clean, ignoreCase = true) }
+            ?: apps.firstOrNull { it.label.contains(clean, ignoreCase = true) }
+            ?: apps.firstOrNull { it.packageName.contains(lower, ignoreCase = true) }
+
+        if (match != null) {
+            if (smallWindow && launchPackage(match.packageName, smallWindow = true)) {
+                return true to "${match.label} (${match.packageName})"
+            }
+            if (!smallWindow && launchApp(match)) {
+                return true to "${match.label} (${match.packageName})"
+            }
+        }
+        if (clean.contains('.') && launchPackage(clean, smallWindow)) {
+            return true to clean
+        }
+        return false to "App '$clean' not found on device."
+    }
+
+    fun searchPlayStore(appName: String, smallWindow: Boolean = false): Pair<Boolean, String> {
+        val clean = appName.trim()
+        if (clean.isEmpty()) return false to "App name is empty."
+
+        val encoded = Uri.encode(clean)
+        val marketIntent = Intent(
+            Intent.ACTION_VIEW,
+            Uri.parse("market://search?q=$encoded&c=apps")
+        ).apply {
+            setPackage("com.android.vending")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val anyMarketIntent = Intent(
+            Intent.ACTION_VIEW,
+            Uri.parse("market://search?q=$encoded&c=apps")
+        ).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val webIntent = Intent(
+            Intent.ACTION_VIEW,
+            Uri.parse("https://play.google.com/store/search?q=$encoded&c=apps")
+        ).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+
+        fun fire(intent: Intent): Boolean = if (smallWindow) {
+            CommunicationsHelper.launchIntentInSmallWindow(context, intent)
+        } else {
+            runCatching { context.startActivity(intent); true }.getOrDefault(false)
+        }
+
+        return when {
+            fire(marketIntent) -> true to "Play Store search opened for '$clean'"
+            fire(anyMarketIntent) -> true to "App store search opened for '$clean'"
+            fire(webIntent) -> true to "Play Store web search opened for '$clean'"
+            else -> false to "Unable to open Play Store search for '$clean'."
+        }
+    }
+
+    companion object {
+        private val APP_ALIASES = mapOf(
+            "instagram" to "com.instagram.android",
+            "insta" to "com.instagram.android",
+            "whatsapp" to "com.whatsapp",
+            "youtube" to "com.google.android.youtube",
+            "yt" to "com.google.android.youtube",
+            "facebook" to "com.facebook.katana",
+            "fb" to "com.facebook.katana",
+            "twitter" to "com.twitter.android",
+            "x" to "com.twitter.android",
+            "snapchat" to "com.snapchat.android",
+            "snap" to "com.snapchat.android",
+            "telegram" to "org.telegram.messenger",
+            "tg" to "org.telegram.messenger",
+            "messenger" to "com.facebook.orca",
+            "discord" to "com.discord",
+            "signal" to "org.thoughtcrime.securesms",
+            "messages" to "com.google.android.apps.messaging",
+            "sms" to "com.google.android.apps.messaging",
+            "spotify" to "com.spotify.music",
+            "chrome" to "com.android.chrome",
+            "maps" to "com.google.android.apps.maps",
+            "google maps" to "com.google.android.apps.maps",
+            "fampay" to "com.fampay.in",
+            "famapp" to "com.fampay.in",
+            "famx" to "com.fampay.in",
+            "fam" to "com.fampay.in",
+            "gpay" to "com.google.android.apps.nbu.paisa.user",
+            "google pay" to "com.google.android.apps.nbu.paisa.user",
+            "phonepe" to "com.phonepe.app",
+            "phone pe" to "com.phonepe.app",
+            "paytm" to "net.one97.paytm",
+            "bhim" to "in.org.npci.upiapp",
+            "cred" to "com.dreamplug.androidapp",
+            "amazon pay" to "in.amazon.mShop.android.shopping",
+            "navi" to "com.naviapp",
+            "supermoney" to "money.super.payments",
+            "super.money" to "money.super.payments",
+            "play store" to "com.android.vending",
+            "google play" to "com.android.vending",
+            "playstore" to "com.android.vending",
+            "settings" to "com.android.settings",
+            "codm" to "com.activision.callofduty.shooter",
+            "call of duty" to "com.activision.callofduty.shooter"
+        )
     }
 
     fun isDefaultHomeLauncher(): Boolean {

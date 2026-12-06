@@ -4,4 +4,6 @@
     <string name="wallpaper_label">Ultron AI Core</string>
     <string name="wallpaper_description">AMOLED pitch-black holographic AI core with fiery orange and gold HUD rings.</string>
     <string name="notification_listener_label">Ultron Balance Telemetry</string>
+    <string name="accessibility_service_label">Ultron Touch Control</string>
+    <string name="accessibility_service_description">Allows Ultron to read screen UI elements and perform taps, swipes, and text input to execute multi-step commands across apps.</string>
 </resources>

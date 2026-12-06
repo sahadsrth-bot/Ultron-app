@@ -36,6 +36,7 @@ class UltronViewModel(application: Application) : AndroidViewModel(application) 
 
     val coreState: StateFlow<CoreActivityState> = UltronRuntimeState.coreState
     val overlayRunning: StateFlow<Boolean> = UltronRuntimeState.overlayRunning
+    val agentStepStatus: StateFlow<String?> = UltronRuntimeState.agentStepStatus
     val settingsSnapshot: StateFlow<SecureSettingsSnapshot> = prefs.snapshot
     val availableVoices: StateFlow<List<UltronVoiceOption>> = app.speechEngine.availableVoices
 
@@ -112,13 +113,21 @@ class UltronViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
             result.pendingUpiRequest?.let { upiReq ->
-                val launched = UpiPaymentLauncher.launchUpiIntent(app, upiReq, preferPopUpWindow = false)
+                val launched = UpiPaymentLauncher.launchUpiIntent(
+                    context = app,
+                    request = upiReq,
+                    preferPopUpWindow = true,
+                    preferredApp = prefs.getPreferredUpiApp()
+                )
                 if (!launched) {
                     _statusBanner.value = "No UPI app resolved to handle payment to ${upiReq.contactName}."
                 }
             }
             if (result.requestScreenVisionConsent) {
                 com.ultron.ai.vision.ScreenVisionConsentActivity.launch(app, autoAnalyze = true)
+            }
+            if (result.requestAccessibilitySetup) {
+                _statusBanner.value = "Enable 'Ultron Touch Control' in Vault > Accessibility to allow screen touches."
             }
         }
     }
@@ -185,17 +194,25 @@ class UltronViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun launchDirectUpi(contact: UpiContactEntity, amountInr: Double) {
+    fun launchDirectUpi(contact: UpiContactEntity, amountInr: Double, targetApp: String = "") {
         if (amountInr <= 0.0) return
         UpiPaymentLauncher.launchUpiIntent(
             context = app,
             request = UpiPaymentRequest(
                 contactName = contact.name,
                 upiId = contact.upiId,
-                amountInr = amountInr
+                amountInr = amountInr,
+                targetApp = targetApp
             ),
-            preferPopUpWindow = false
+            preferPopUpWindow = true,
+            preferredApp = prefs.getPreferredUpiApp()
         )
+    }
+
+    fun savePreferredUpiApp(appPackageOrId: String) {
+        prefs.savePreferredUpiApp(appPackageOrId)
+        val label = UpiPaymentLauncher.resolveDisplayLabel(app, appPackageOrId)
+        _statusBanner.value = "Default UPI handler set to $label."
     }
 
     fun executeQueuedPayment(item: QueuedPaymentEntity) {
@@ -206,7 +223,8 @@ class UltronViewModel(application: Application) : AndroidViewModel(application) 
                 upiId = item.upiId,
                 amountInr = item.amountInr
             ),
-            preferPopUpWindow = false
+            preferPopUpWindow = true,
+            preferredApp = prefs.getPreferredUpiApp()
         )
         if (launched) {
             viewModelScope.launch(Dispatchers.IO) {
@@ -273,22 +291,33 @@ class UltronViewModel(application: Application) : AndroidViewModel(application) 
         app.speechEngine.refreshAvailableVoices()
     }
 
-    fun saveElevenLabsKey(key: String) {
-        prefs.saveElevenLabsApiKey(key)
-        _statusBanner.value = "ElevenLabs API key encrypted and saved."
-    }
-
-    fun setElevenLabsEnabled(enabled: Boolean) {
-        prefs.setElevenLabsEnabled(enabled)
+    fun setGeminiTtsEnabled(enabled: Boolean) {
+        prefs.setGeminiTtsEnabled(enabled)
     }
 
     fun setVoiceLanguageMode(mode: String) {
         prefs.saveVoiceLanguageMode(mode)
     }
 
-    fun saveElevenLabsVoiceIds(en: String, hi: String, gu: String) {
-        prefs.saveElevenVoiceIds(en, hi, gu)
-        _statusBanner.value = "ElevenLabs EN / HI / GU Voice IDs saved."
+    fun selectGeminiVoice(langCode: String, voiceName: String) {
+        prefs.saveGeminiVoiceForLanguage(langCode, voiceName)
+        if (prefs.isGeminiTtsEnabled() && prefs.getGeminiApiKey().isNotBlank()) {
+            val lang = when (langCode) {
+                com.ultron.ai.data.prefs.SecurePrefsManager.LANG_HI -> UltronVoiceLanguage.HINDI
+                com.ultron.ai.data.prefs.SecurePrefsManager.LANG_GU -> UltronVoiceLanguage.GUJARATI
+                else -> UltronVoiceLanguage.ENGLISH
+            }
+            val sample = when (lang) {
+                UltronVoiceLanguage.ENGLISH -> "Ultron neural voice $voiceName active. All systems ready."
+                UltronVoiceLanguage.HINDI -> "अल्ट्रॉन जेमिनी वॉइस $voiceName सक्रिय है। सभी सिस्टम तैयार हैं।"
+                UltronVoiceLanguage.GUJARATI -> "અલ્ટ્રોન જેમિની વોઇસ $voiceName સક્રિય છે. બધા સિસ્ટમ તૈયાર છે."
+            }
+            app.speechEngine.previewVoice(
+                sampleText = sample,
+                forceLanguage = lang,
+                overrideVoiceName = voiceName
+            )
+        }
     }
 
     fun previewLanguageVoice(language: UltronVoiceLanguage) {
@@ -339,6 +368,13 @@ class UltronViewModel(application: Application) : AndroidViewModel(application) 
     fun launchDockItem(item: DockAppItem) {
         if (!app.launcherRepository.launchDockItem(item)) {
             _statusBanner.value = "${item.title} is not installed on this device."
+        }
+    }
+
+    fun searchPlayStore(appName: String) {
+        val (ok, msg) = app.launcherRepository.searchPlayStore(appName)
+        if (!ok) {
+            _statusBanner.value = msg
         }
     }
 
